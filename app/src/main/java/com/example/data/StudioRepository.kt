@@ -51,6 +51,7 @@ class StudioRepository(private val context: Context) {
     val PLAYTEST_AVATAR_MODE = stringPreferencesKey("playtest_avatar_mode")
     val PLAYTEST_AVATAR_RIG = stringPreferencesKey("playtest_avatar_rig")
     val OAUTH_CLIENT_ID = stringPreferencesKey("oauth_client_id")
+    val OPEN_CLOUD_API_KEY = stringPreferencesKey("open_cloud_api_key")
   }
 
   private val placesDir: File
@@ -89,6 +90,7 @@ class StudioRepository(private val context: Context) {
             GameAvatarType.valueOf(prefs[Keys.PLAYTEST_AVATAR_RIG] ?: "R15")
           }.getOrDefault(GameAvatarType.R15),
         oauthClientId = prefs[Keys.OAUTH_CLIENT_ID] ?: "",
+        openCloudApiKey = prefs[Keys.OPEN_CLOUD_API_KEY] ?: "",
       )
     }
 
@@ -111,6 +113,7 @@ class StudioRepository(private val context: Context) {
               GameAvatarType.valueOf(prefs[Keys.PLAYTEST_AVATAR_RIG] ?: "R15")
             }.getOrDefault(GameAvatarType.R15),
           oauthClientId = prefs[Keys.OAUTH_CLIENT_ID] ?: "",
+          openCloudApiKey = prefs[Keys.OPEN_CLOUD_API_KEY] ?: "",
         )
       val next = transform(current)
       prefs[Keys.SHOW_SHADOWS] = next.showShadows
@@ -125,6 +128,7 @@ class StudioRepository(private val context: Context) {
       prefs[Keys.PLAYTEST_AVATAR_MODE] = next.playtestAvatarMode
       prefs[Keys.PLAYTEST_AVATAR_RIG] = next.playtestAvatarRig.name
       prefs[Keys.OAUTH_CLIENT_ID] = next.oauthClientId
+      prefs[Keys.OPEN_CLOUD_API_KEY] = next.openCloudApiKey
     }
   }
 
@@ -166,15 +170,24 @@ class StudioRepository(private val context: Context) {
     }
   }
 
-  suspend fun savePlaceToInternalStorage(doc: PlaceDocument): File =
+  suspend fun savePlaceToInternalStorage(doc: PlaceDocument, saveBinary: Boolean = false): File =
     withContext(Dispatchers.IO) {
       val safeName =
         doc.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Place" }
+      val ext =
+        when {
+          saveBinary -> "rbxl"
+          doc.filePath?.endsWith(".rbxl", ignoreCase = true) == true -> "rbxl"
+          else -> "rbxlx"
+        }
       val target =
-        doc.filePath?.let(::File)?.takeIf { it.parentFile?.absolutePath == placesDir.absolutePath }
-          ?: File(placesDir, "${safeName}_${doc.id.take(6)}.rbxlx")
-      val xml = RbxFileCodec.serializePlaceToXml(doc)
-      target.writeText(xml, Charsets.UTF_8)
+        doc.filePath?.let(::File)?.takeIf { it.parentFile?.absolutePath == placesDir.absolutePath && it.extension.equals(ext, true) }
+          ?: File(placesDir, "${safeName}_${doc.id.take(6)}.$ext")
+      if (ext == "rbxl") {
+        target.writeBytes(RbxFileCodec.serializePlaceToBinary(doc))
+      } else {
+        target.writeText(RbxFileCodec.serializePlaceToXml(doc), Charsets.UTF_8)
+      }
       target
     }
 
@@ -182,7 +195,7 @@ class StudioRepository(private val context: Context) {
     withContext(Dispatchers.IO) {
       val fmt = SimpleDateFormat("MMM d, yyyy", Locale.US)
       placesDir
-        .listFiles { f -> f.isFile && (f.name.endsWith(".rbxlx") || f.name.endsWith(".rbxl")) }
+        .listFiles { f -> f.isFile && (f.name.endsWith(".rbxlx", true) || f.name.endsWith(".rbxl", true)) }
         ?.sortedByDescending { it.lastModified() }
         ?.map { file ->
           val cleanTitle = file.nameWithoutExtension.substringBeforeLast("_")
@@ -210,16 +223,60 @@ class StudioRepository(private val context: Context) {
       val cleanTitle = displayName.substringBeforeLast(".").ifBlank { "Opened Place" }
       val doc =
         when (result) {
-          is RbxFileCodec.LoadResult.Success ->
+          is RbxFileCodec.LoadResult.Success -> {
+            // Persist a copy in app internal storage so Recent list can reopen reliably
+            val safeName = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Imported" }
+            val ext = if (RbxFileCodec.isBinaryFormat(bytes)) "rbxl" else "rbxlx"
+            val cached = File(placesDir, "${safeName}_${System.currentTimeMillis().toString().takeLast(6)}.$ext")
+            runCatching { cached.writeBytes(bytes) }
             PlaceDocument(
               title = cleanTitle,
               templateType = PlaceTemplateType.EmptyPlace,
+              gravity = result.gravity,
+              walkSpeed = result.walkSpeed,
+              jumpPower = result.jumpPower,
               rootServices = result.services,
+              filePath = if (cached.exists()) cached.absolutePath else null,
             )
+          }
           is RbxFileCodec.LoadResult.Error ->
             PlaceDocument(
               title = cleanTitle,
               rootServices = PlaceTemplates.create(PlaceTemplateType.Baseplate),
+            )
+        }
+      doc to result
+    }
+
+  suspend fun readPlaceFromBytes(
+    bytes: ByteArray,
+    title: String,
+    universeId: Long? = null,
+    placeId: Long? = null,
+    avatarType: GameAvatarType = GameAvatarType.R15,
+  ): Pair<PlaceDocument, RbxFileCodec.LoadResult> =
+    withContext(Dispatchers.IO) {
+      val result = RbxFileCodec.loadPlace(bytes, "$title.rbxl")
+      val doc =
+        when (result) {
+          is RbxFileCodec.LoadResult.Success ->
+            PlaceDocument(
+              title = title,
+              templateType = PlaceTemplateType.EmptyPlace,
+              avatarType = avatarType,
+              gravity = result.gravity,
+              walkSpeed = result.walkSpeed,
+              jumpPower = result.jumpPower,
+              universeId = universeId,
+              placeId = placeId,
+              rootServices = result.services,
+            )
+          is RbxFileCodec.LoadResult.Error ->
+            PlaceDocument(
+              title = title,
+              avatarType = avatarType,
+              universeId = universeId,
+              placeId = placeId,
             )
         }
       doc to result
@@ -239,6 +296,9 @@ class StudioRepository(private val context: Context) {
           is RbxFileCodec.LoadResult.Success ->
             PlaceDocument(
               title = title,
+              gravity = result.gravity,
+              walkSpeed = result.walkSpeed,
+              jumpPower = result.jumpPower,
               rootServices = result.services,
               filePath = file.absolutePath,
               lastModifiedEpochMs = file.lastModified(),
@@ -249,27 +309,35 @@ class StudioRepository(private val context: Context) {
       doc to result
     }
 
-  suspend fun exportPlaceToUri(uri: Uri, doc: PlaceDocument): Result<Unit> =
+  suspend fun exportPlaceToUri(uri: Uri, doc: PlaceDocument, exportBinary: Boolean): Result<String> =
     withContext(Dispatchers.IO) {
       try {
-        val xml = RbxFileCodec.serializePlaceToXml(doc)
+        val bytes =
+          if (exportBinary) RbxFileCodec.serializePlaceToBinary(doc)
+          else RbxFileCodec.serializePlaceToXml(doc).toByteArray(Charsets.UTF_8)
         context.contentResolver.openOutputStream(uri)?.use { out ->
-          out.write(xml.toByteArray(Charsets.UTF_8))
+          out.write(bytes)
         } ?: return@withContext Result.failure(IllegalStateException("Could not open output stream"))
-        Result.success(Unit)
+        Result.success(if (exportBinary) ".rbxl" else ".rbxlx")
       } catch (e: Exception) {
         Result.failure(e)
       }
     }
 
-  suspend fun exportSelectionToUri(uri: Uri, instance: com.example.engine.RobloxInstance): Result<Unit> =
+  suspend fun exportSelectionToUri(
+    uri: Uri,
+    instance: com.example.engine.RobloxInstance,
+    exportBinary: Boolean,
+  ): Result<String> =
     withContext(Dispatchers.IO) {
       try {
-        val xml = RbxFileCodec.serializeInstancesToXml(listOf(instance))
+        val bytes =
+          if (exportBinary) RbxFileCodec.serializeInstancesToBinary(listOf(instance))
+          else RbxFileCodec.serializeInstancesToXml(listOf(instance)).toByteArray(Charsets.UTF_8)
         context.contentResolver.openOutputStream(uri)?.use { out ->
-          out.write(xml.toByteArray(Charsets.UTF_8))
+          out.write(bytes)
         } ?: return@withContext Result.failure(IllegalStateException("Could not open output stream"))
-        Result.success(Unit)
+        Result.success(if (exportBinary) ".rbxm" else ".rbxmx")
       } catch (e: Exception) {
         Result.failure(e)
       }
@@ -294,15 +362,14 @@ class StudioRepository(private val context: Context) {
         }
         when (val res = RbxFileCodec.loadPlace(bytes, displayName)) {
           is RbxFileCodec.LoadResult.Success -> {
-            val ws = com.example.engine.DataModelTreeOps.findService(res.services, "Workspace")
             val candidate =
-              ws?.children?.firstOrNull { it.className != "Camera" && it.className != "Terrain" }
+              res.rawRoots.firstOrNull { !it.isService && it.className != "Camera" && it.className != "Terrain" }
                 ?: com.example.engine.RobloxInstance(
                   className = "Model",
                   name = cleanName,
-                  children = ws?.children?.filter { it.className != "Camera" && it.className != "Terrain" } ?: emptyList(),
+                  children = res.rawRoots.filter { !it.isService && it.className != "Camera" && it.className != "Terrain" },
                 )
-            Result.success(candidate.copy(name = cleanName))
+            Result.success(candidate)
           }
           is RbxFileCodec.LoadResult.Error -> Result.failure(IllegalStateException(res.message))
         }

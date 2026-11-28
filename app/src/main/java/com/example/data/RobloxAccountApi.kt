@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.engine.GameAvatarType
 import com.example.engine.PlaceTemplateType
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -17,13 +18,14 @@ import org.json.JSONObject
  * Integrates with real Roblox APIs:
  * - Users v1 (username lookup)
  * - Thumbnails v1 (avatar headshots + universe game icons)
- * - Games v2 (user games & group games)
- * - Groups v2 (user groups)
+ * - Games v2 & Groups v2 (user games & group games)
+ * - Develop v2 / Open Cloud v1 (universe avatar config, place AssetDelivery download & upload)
  */
 class RobloxAccountApi {
 
   private val client = OkHttpClient()
   private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+  private val binaryMedia = "application/octet-stream".toMediaType()
 
   suspend fun lookupUserByUsername(username: String): Result<RobloxAccountProfile> =
     withContext(Dispatchers.IO) {
@@ -152,6 +154,7 @@ class RobloxAccountApi {
               updatedLabel = updatedLabel,
               templateType = PlaceTemplateType.Baseplate,
               thumbnailUrl = icons[universeId],
+              universeId = universeId,
               rootPlaceId = rootPlaceIds[universeId],
             )
           }
@@ -210,6 +213,7 @@ class RobloxAccountApi {
                   ownerLabel = gName,
                   updatedLabel = updated,
                   templateType = PlaceTemplateType.Baseplate,
+                  universeId = uId,
                   rootPlaceId = rootPlaceId,
                   isGroupGame = true,
                 )
@@ -219,11 +223,142 @@ class RobloxAccountApi {
         }
         val icons = fetchUniverseIcons(universeIds)
         collected.map { item ->
-          val uId = item.id.substringAfterLast("_").toLongOrNull()
-          item.copy(thumbnailUrl = uId?.let { icons[it] })
+          item.copy(thumbnailUrl = item.universeId?.let { icons[it] })
         }
       } catch (_: Exception) {
         emptyList()
+      }
+    }
+
+  suspend fun fetchUniverseAvatarType(universeId: Long, accessToken: String? = null): GameAvatarType? =
+    withContext(Dispatchers.IO) {
+      if (universeId <= 0L) return@withContext null
+      try {
+        val builder =
+          Request.Builder()
+            .url("https://develop.roblox.com/v2/universes/$universeId/configuration")
+            .get()
+        if (!accessToken.isNullOrBlank()) {
+          builder.header("Authorization", "Bearer $accessToken")
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+          if (!resp.isSuccessful) return@withContext null
+          val raw = resp.body?.string().orEmpty()
+          val obj = JSONObject(raw)
+          when (obj.optString("universeAvatarType")) {
+            "MorphToR6" -> GameAvatarType.R6
+            "MorphToR15" -> GameAvatarType.R15
+            "PlayerChoice" -> GameAvatarType.PlayerChoice
+            else -> null
+          }
+        }
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+  suspend fun downloadPlaceBytes(
+    placeId: Long,
+    versionNumber: Int? = null,
+    accessToken: String? = null,
+    openCloudKey: String? = null,
+  ): Result<ByteArray> =
+    withContext(Dispatchers.IO) {
+      try {
+        val url =
+          if (versionNumber != null && versionNumber > 0) {
+            "https://assetdelivery.roblox.com/v1/assetId/$placeId/version/$versionNumber"
+          } else {
+            "https://assetdelivery.roblox.com/v1/assetId/$placeId"
+          }
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!openCloudKey.isNullOrBlank()) {
+          reqBuilder.header("x-api-key", openCloudKey)
+        } else if (!accessToken.isNullOrBlank()) {
+          reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+          val rawBytes = resp.body?.bytes() ?: ByteArray(0)
+          if (!resp.isSuccessful) {
+            val detail =
+              when (resp.code) {
+                401, 403 ->
+                  "Place $placeId is private or uncopylocking is disabled (HTTP ${resp.code})."
+                404 -> "Place $placeId not found on AssetDelivery."
+                else -> "AssetDelivery returned HTTP ${resp.code}."
+              }
+            return@withContext Result.failure(IOException(detail))
+          }
+
+          // AssetDelivery v1 returns JSON { "location": "https://c0.rbxcdn.com/..." }
+          val contentType = resp.header("Content-Type").orEmpty()
+          if (contentType.contains("json", ignoreCase = true) || rawBytes.firstOrNull() == '{'.code.toByte()) {
+            val json = JSONObject(String(rawBytes, Charsets.UTF_8))
+            val location = json.optString("location")
+            if (location.isBlank()) {
+              val errMsg = json.optJSONArray("errors")?.optJSONObject(0)?.optString("message")
+                ?: "No download URL returned for place $placeId."
+              return@withContext Result.failure(IOException(errMsg))
+            }
+            val cdnReq = Request.Builder().url(location).get().build()
+            client.newCall(cdnReq).execute().use { cdnResp ->
+              if (!cdnResp.isSuccessful) {
+                return@withContext Result.failure(IOException("CDN download failed (HTTP ${cdnResp.code})"))
+              }
+              val assetBytes = cdnResp.body?.bytes() ?: ByteArray(0)
+              return@withContext Result.success(assetBytes)
+            }
+          }
+
+          Result.success(rawBytes)
+        }
+      } catch (e: Exception) {
+        Result.failure(e)
+      }
+    }
+
+  suspend fun uploadPlaceVersion(
+    universeId: Long,
+    placeId: Long,
+    versionType: String,
+    rbxlBytes: ByteArray,
+    accessToken: String? = null,
+    openCloudKey: String? = null,
+  ): Result<Int> =
+    withContext(Dispatchers.IO) {
+      if (universeId <= 0L || placeId <= 0L) {
+        return@withContext Result.failure(IllegalArgumentException("Valid Universe ID and Place ID are required."))
+      }
+      if (accessToken.isNullOrBlank() && openCloudKey.isNullOrBlank()) {
+        return@withContext Result.failure(
+          IllegalStateException("Sign in via Roblox OAuth 2.0 (universe-places:write) or set an Open Cloud API Key.")
+        )
+      }
+      try {
+        val url =
+          "https://apis.roblox.com/universes/v1/$universeId/places/$placeId/versions?versionType=$versionType"
+        val reqBuilder =
+          Request.Builder()
+            .url(url)
+            .post(rbxlBytes.toRequestBody(binaryMedia))
+        if (!openCloudKey.isNullOrBlank()) {
+          reqBuilder.header("x-api-key", openCloudKey)
+        } else if (!accessToken.isNullOrBlank()) {
+          reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+          val raw = resp.body?.string().orEmpty()
+          if (!resp.isSuccessful) {
+            return@withContext Result.failure(
+              IOException("Open Cloud HTTP ${resp.code}: ${raw.take(180)}")
+            )
+          }
+          val ver = JSONObject(raw).optInt("versionNumber", 1)
+          Result.success(ver)
+        }
+      } catch (e: Exception) {
+        Result.failure(e)
       }
     }
 

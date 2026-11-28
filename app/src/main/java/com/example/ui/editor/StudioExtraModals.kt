@@ -128,13 +128,26 @@ fun OpenFromRobloxDialog(
 @Composable
 fun PublishToRobloxDialog(
   initialTitle: String,
+  initialUniverseId: Long?,
+  initialPlaceId: Long?,
+  savedOpenCloudKey: String,
   publishAsMode: Boolean,
   activeAccount: RobloxAccountProfile?,
-  onConfirm: (String, String, Boolean) -> Unit,
+  onConfirm: (
+    title: String,
+    description: String,
+    publishAs: Boolean,
+    universeId: Long?,
+    placeId: Long?,
+    openCloudKey: String,
+  ) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var title by remember(initialTitle) { mutableStateOf(initialTitle) }
   var description by remember { mutableStateOf("") }
+  var universeIdText by remember(initialUniverseId) { mutableStateOf(initialUniverseId?.toString() ?: "") }
+  var placeIdText by remember(initialPlaceId) { mutableStateOf(initialPlaceId?.toString() ?: "") }
+  var apiKeyText by remember(savedOpenCloudKey) { mutableStateOf(savedOpenCloudKey) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -146,10 +159,13 @@ fun PublishToRobloxDialog(
       )
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-          if (activeAccount != null) "Creator: @${activeAccount.username}"
-          else "Creator: Guest (saves local snapshot & version history)",
+          when {
+            activeAccount?.isOAuthAuthenticated == true -> "OAuth Creator: @${activeAccount.username}"
+            activeAccount != null -> "Profile: @${activeAccount.username} (Local snapshot or Open Cloud key)"
+            else -> "Guest (saves local snapshot & version history)"
+          },
           style = MaterialTheme.typography.labelMedium,
           color = StudioBlueBright,
         )
@@ -160,6 +176,31 @@ fun PublishToRobloxDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("publish_title_input"),
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = universeIdText,
+            onValueChange = { universeIdText = it.filter { ch -> ch.isDigit() } },
+            label = { Text("Universe ID") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("publish_universe_id"),
+          )
+          OutlinedTextField(
+            value = placeIdText,
+            onValueChange = { placeIdText = it.filter { ch -> ch.isDigit() } },
+            label = { Text("Place ID") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("publish_place_id"),
+          )
+        }
+        if (activeAccount?.isOAuthAuthenticated != true) {
+          OutlinedTextField(
+            value = apiKeyText,
+            onValueChange = { apiKeyText = it },
+            label = { Text("Open Cloud API Key (for live .rbxl upload)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
         OutlinedTextField(
           value = description,
           onValueChange = { description = it },
@@ -170,7 +211,16 @@ fun PublishToRobloxDialog(
     },
     confirmButton = {
       Button(
-        onClick = { onConfirm(title, description, publishAsMode) },
+        onClick = {
+          onConfirm(
+            title,
+            description,
+            publishAsMode,
+            universeIdText.toLongOrNull(),
+            placeIdText.toLongOrNull(),
+            apiKeyText.trim(),
+          )
+        },
         colors = ButtonDefaults.buttonColors(containerColor = StudioBluePrimary),
         modifier = Modifier.testTag("publish_confirm_btn"),
       ) {
@@ -184,38 +234,77 @@ fun PublishToRobloxDialog(
 @Composable
 fun VersionHistoryDialog(
   placeTitle: String,
+  linkedPlaceId: Long?,
   versions: List<PlaceVersionEntry>,
   onRestore: (PlaceVersionEntry) -> Unit,
+  onDownloadCloudVersion: (placeId: Long, versionNumber: Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  var placeIdText by remember(linkedPlaceId) { mutableStateOf(linkedPlaceId?.toString() ?: "") }
+  var versionText by remember { mutableStateOf("") }
+
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = StudioSurface,
-    title = { Text("Version History — $placeTitle", color = StudioTextPrimary) },
+    title = { Text("Download & Version History — $placeTitle", color = StudioTextPrimary) },
     text = {
-      if (versions.isEmpty()) {
-        Text("No versions recorded yet.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-      } else {
-        LazyColumn(
-          modifier = Modifier.height(250.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          items(versions, key = { it.versionNumber }) { ver ->
-            Surface(
-              color = StudioSurfaceVariant,
-              shape = RoundedCornerShape(8.dp),
-              modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
-            ) {
-              Row(
-                modifier = Modifier.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+          OutlinedTextField(
+            value = placeIdText,
+            onValueChange = { placeIdText = it.filter { c -> c.isDigit() } },
+            label = { Text("Place ID") },
+            singleLine = true,
+            modifier = Modifier.weight(1.3f),
+          )
+          OutlinedTextField(
+            value = versionText,
+            onValueChange = { versionText = it.filter { c -> c.isDigit() } },
+            label = { Text("Ver #") },
+            singleLine = true,
+            modifier = Modifier.weight(0.9f),
+          )
+          Button(
+            onClick = {
+              val pid = placeIdText.toLongOrNull() ?: return@Button
+              val ver = versionText.toIntOrNull() ?: 1
+              onDismiss()
+              onDownloadCloudVersion(pid, ver)
+            },
+            enabled = (placeIdText.toLongOrNull() ?: 0L) > 0L,
+            colors = ButtonDefaults.buttonColors(containerColor = StudioBluePrimary),
+          ) {
+            Text("Fetch")
+          }
+        }
+        HorizontalDivider(color = StudioDivider)
+        if (versions.isEmpty()) {
+          Text("No local snapshots recorded yet.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+        } else {
+          LazyColumn(
+            modifier = Modifier.height(210.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            items(versions, key = { it.versionNumber }) { ver ->
+              Surface(
+                color = StudioSurfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
               ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text("Version ${ver.versionNumber} • ${ver.timestampLabel}", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                  Text(ver.note, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-                }
-                IconButton(onClick = { onRestore(ver) }) {
-                  Icon(Icons.Default.Restore, contentDescription = "Restore Version ${ver.versionNumber}", tint = StudioBlueBright)
+                Row(
+                  modifier = Modifier.padding(10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text("Version ${ver.versionNumber} • ${ver.timestampLabel}", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                    Text(ver.note, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                  }
+                  IconButton(onClick = { onRestore(ver) }) {
+                    Icon(Icons.Default.Restore, contentDescription = "Restore Version ${ver.versionNumber}", tint = StudioBlueBright)
+                  }
                 }
               }
             }

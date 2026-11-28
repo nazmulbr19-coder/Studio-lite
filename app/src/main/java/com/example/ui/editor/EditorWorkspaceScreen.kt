@@ -75,8 +75,6 @@ fun EditorWorkspaceScreen(
   state: StudioUiState,
   viewModel: StudioViewModel,
   onOpenFilePicker: () -> Unit,
-  onExportPlacePicker: () -> Unit,
-  onExportSelectionPicker: (String) -> Unit,
   onImportModelPicker: () -> Unit,
   onInstallPluginFilePicker: () -> Unit,
 ) {
@@ -86,7 +84,7 @@ fun EditorWorkspaceScreen(
     } else if (state.isPlaytesting) {
       viewModel.stopPlaytest()
     } else {
-      viewModel.navigateToHomeStartPage()
+      viewModel.requestNavigateHome()
     }
   }
 
@@ -105,21 +103,16 @@ fun EditorWorkspaceScreen(
       onUndo = viewModel::undo,
       onRedo = viewModel::redo,
       onToggleFullscreen = viewModel::toggleViewportFullscreen,
-      onOpenHomeStartPage = viewModel::navigateToHomeStartPage,
-      onNewPlace = { viewModel.openTemplate(PlaceTemplateType.Baseplate) },
+      onOpenHomeStartPage = viewModel::requestNavigateHome,
+      onNewPlace = viewModel::requestNewPlace,
       onOpenFilePicker = onOpenFilePicker,
       onOpenFromRoblox = { viewModel.setOpenFromRobloxDialogVisible(true) },
       onSavePlace = viewModel::savePlaceToDevice,
-      onExportPlace = onExportPlacePicker,
+      onExportPlace = { viewModel.openSaveFormatDialog(isSelection = false) },
       onPublishToRoblox = { publishAs -> viewModel.openPublishDialog(publishAs) },
       onOpenVersionHistory = { viewModel.setVersionHistoryDialogVisible(true) },
       onExportSelection = {
-        val sel = DataModelTreeOps.findById(state.document.rootServices, state.selectedInstanceId)
-        if (sel == null || sel.isService) {
-          viewModel.showToast("Select a non-service object to export")
-        } else {
-          onExportSelectionPicker("${sel.name}.rbxmx")
-        }
+        viewModel.openSaveFormatDialog(isSelection = true)
       },
       onImportModelToToolbox = onImportModelPicker,
       onOpenInstallPluginRoblox = { viewModel.setInstallPluginRobloxDialogVisible(true) },
@@ -177,7 +170,6 @@ fun EditorWorkspaceScreen(
     DockWorkspaceArea(
       state = state,
       viewModel = viewModel,
-      onExportSelectionPicker = onExportSelectionPicker,
       modifier = Modifier.weight(1f).fillMaxWidth(),
     )
   }
@@ -237,6 +229,9 @@ fun EditorWorkspaceScreen(
   if (state.showPublishDialog) {
     PublishToRobloxDialog(
       initialTitle = state.document.title,
+      initialUniverseId = state.document.universeId,
+      initialPlaceId = state.document.placeId,
+      savedOpenCloudKey = state.settings.openCloudApiKey,
       publishAsMode = state.publishAsMode,
       activeAccount = state.activeAccount,
       onConfirm = viewModel::publishPlaceToRoblox,
@@ -247,8 +242,10 @@ fun EditorWorkspaceScreen(
   if (state.showVersionHistoryDialog) {
     VersionHistoryDialog(
       placeTitle = state.document.title,
+      linkedPlaceId = state.document.placeId,
       versions = state.placeVersions,
       onRestore = viewModel::restorePlaceVersion,
+      onDownloadCloudVersion = viewModel::downloadCloudVersion,
       onDismiss = { viewModel.setVersionHistoryDialogVisible(false) },
     )
   }
@@ -314,7 +311,6 @@ fun EditorWorkspaceScreen(
 private fun DockWorkspaceArea(
   state: StudioUiState,
   viewModel: StudioViewModel,
-  onExportSelectionPicker: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
@@ -358,7 +354,6 @@ private fun DockWorkspaceArea(
           splitRatio = metrics.topStackRatio,
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           onDragPreview = { dragPreviewOffset = it },
@@ -380,7 +375,6 @@ private fun DockWorkspaceArea(
             splitRatio = metrics.leftStackRatio,
             state = state,
             viewModel = viewModel,
-            onExportSelectionPicker = onExportSelectionPicker,
             workspaceOrigin = workspaceOrigin,
             workspaceSize = workspaceSize,
             onDragPreview = { dragPreviewOffset = it },
@@ -432,7 +426,6 @@ private fun DockWorkspaceArea(
             splitRatio = metrics.rightStackRatio,
             state = state,
             viewModel = viewModel,
-            onExportSelectionPicker = onExportSelectionPicker,
             workspaceOrigin = workspaceOrigin,
             workspaceSize = workspaceSize,
             onDragPreview = { dragPreviewOffset = it },
@@ -454,7 +447,6 @@ private fun DockWorkspaceArea(
           splitRatio = metrics.bottomStackRatio,
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           onDragPreview = { dragPreviewOffset = it },
@@ -477,7 +469,6 @@ private fun DockWorkspaceArea(
           panel = panel,
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           isFloating = true,
@@ -523,7 +514,6 @@ private fun VerticalPanelStack(
   splitRatio: Float,
   state: StudioUiState,
   viewModel: StudioViewModel,
-  onExportSelectionPicker: (String) -> Unit,
   workspaceOrigin: Offset,
   workspaceSize: IntSize,
   onDragPreview: (Offset?) -> Unit,
@@ -538,7 +528,6 @@ private fun VerticalPanelStack(
           panel = panels[0],
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           onDragPreview = onDragPreview,
@@ -552,7 +541,6 @@ private fun VerticalPanelStack(
           panel = panels[1],
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           onDragPreview = onDragPreview,
@@ -564,7 +552,6 @@ private fun VerticalPanelStack(
             panel = panel,
             state = state,
             viewModel = viewModel,
-            onExportSelectionPicker = onExportSelectionPicker,
             workspaceOrigin = workspaceOrigin,
             workspaceSize = workspaceSize,
             onDragPreview = onDragPreview,
@@ -582,7 +569,6 @@ private fun HorizontalPanelStack(
   splitRatio: Float,
   state: StudioUiState,
   viewModel: StudioViewModel,
-  onExportSelectionPicker: (String) -> Unit,
   workspaceOrigin: Offset,
   workspaceSize: IntSize,
   onDragPreview: (Offset?) -> Unit,
@@ -597,7 +583,6 @@ private fun HorizontalPanelStack(
           panel = panels[0],
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           onDragPreview = onDragPreview,
@@ -611,7 +596,6 @@ private fun HorizontalPanelStack(
           panel = panels[1],
           state = state,
           viewModel = viewModel,
-          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           onDragPreview = onDragPreview,
@@ -623,7 +607,6 @@ private fun HorizontalPanelStack(
             panel = panel,
             state = state,
             viewModel = viewModel,
-            onExportSelectionPicker = onExportSelectionPicker,
             workspaceOrigin = workspaceOrigin,
             workspaceSize = workspaceSize,
             onDragPreview = onDragPreview,
@@ -668,7 +651,6 @@ private fun DockablePanelCard(
   panel: PanelDockState,
   state: StudioUiState,
   viewModel: StudioViewModel,
-  onExportSelectionPicker: (String) -> Unit,
   workspaceOrigin: Offset,
   workspaceSize: IntSize,
   onDragPreview: (Offset?) -> Unit,
@@ -834,7 +816,7 @@ private fun DockablePanelCard(
                     viewModel.showToast("Select a non-service object to export")
                   } else {
                     viewModel.selectInstances(listOf(id))
-                    onExportSelectionPicker("${target.name}.rbxmx")
+                    viewModel.openSaveFormatDialog(isSelection = true)
                   }
                 },
               )

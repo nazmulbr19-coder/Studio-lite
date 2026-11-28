@@ -144,10 +144,19 @@ object ViewportMath3D {
   }
 
   fun orientationToBasis(orientationDeg: Vector3): Basis3D {
-    val rot = partModelMatrix(Vector3.Zero, orientationDeg, Vector3.One)
-    val right = Vector3(rot[0], rot[1], rot[2]).normalized()
-    val up = Vector3(rot[4], rot[5], rot[6]).normalized()
-    val back = Vector3(rot[8], rot[9], rot[10]).normalized()
+    val rad = PI.toFloat() / 180f
+    val rx = orientationDeg.x * rad
+    val ry = orientationDeg.y * rad
+    val rz = orientationDeg.z * rad
+    val cx = cos(rx)
+    val sx = sin(rx)
+    val cy = cos(ry)
+    val sy = sin(ry)
+    val cz = cos(rz)
+    val sz = sin(rz)
+    val right = Vector3(cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz).normalized()
+    val up = Vector3(-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz).normalized()
+    val back = Vector3(sy * cx, -sx, cy * cx).normalized()
     return Basis3D(right, up, back)
   }
 
@@ -160,17 +169,10 @@ object ViewportMath3D {
     return v * c + k.cross(v) * s + k * (kv * (1f - c))
   }
 
-  fun rotateOrientationAroundWorldAxis(
-    currentOrientDeg: Vector3,
-    axis: Vector3,
-    deltaDeg: Float,
-  ): Vector3 {
-    val basis = orientationToBasis(currentOrientDeg)
-    val rNew = rotateVectorAroundAxis(basis.right, axis, deltaDeg).normalized()
-    val uNew = rotateVectorAroundAxis(basis.up, axis, deltaDeg).normalized()
-    val bNew = rNew.cross(uNew).normalized()
-    // Extract YXZ Euler angles (Ry * Rx * Rz) from rotation columns [rNew, uNew, bNew]
-    // R[1][2] = -sin(rx) => bNew.y = -sin(rx)
+  fun basisToOrientation(right: Vector3, up: Vector3, back: Vector3): Vector3 {
+    val rNew = right.normalized()
+    val uNew = up.normalized()
+    val bNew = back.normalized()
     val sinX = (-bNew.y).coerceIn(-1f, 1f)
     val rx = asin(sinX)
     val cosX = cos(rx)
@@ -184,7 +186,20 @@ object ViewportMath3D {
       rz = 0f
     }
     val toDeg = 180f / PI.toFloat()
-    return Vector3(rx * toDeg, ry * toDeg, rz * toDeg)
+    fun clean(v: Float): Float = if (abs(v) < 1e-4f) 0f else v
+    return Vector3(clean(rx * toDeg), clean(ry * toDeg), clean(rz * toDeg))
+  }
+
+  fun rotateOrientationAroundWorldAxis(
+    currentOrientDeg: Vector3,
+    axis: Vector3,
+    deltaDeg: Float,
+  ): Vector3 {
+    val basis = orientationToBasis(currentOrientDeg)
+    val rNew = rotateVectorAroundAxis(basis.right, axis, deltaDeg).normalized()
+    val uNew = rotateVectorAroundAxis(basis.up, axis, deltaDeg).normalized()
+    val bNew = rNew.cross(uNew).normalized()
+    return basisToOrientation(rNew, uNew, bNew)
   }
 
   fun intersectRayPart(ray: Ray3D, part: RobloxInstance): Float? {

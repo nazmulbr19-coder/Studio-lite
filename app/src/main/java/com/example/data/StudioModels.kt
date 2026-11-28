@@ -40,6 +40,7 @@ data class CloudPlaceItem(
   val avatarType: GameAvatarType = GameAvatarType.R15,
   val templateType: PlaceTemplateType = PlaceTemplateType.Baseplate,
   val thumbnailUrl: String? = null,
+  val universeId: Long? = null,
   val rootPlaceId: Long? = null,
   val localFilePath: String? = null,
   val isShared: Boolean = false,
@@ -59,6 +60,7 @@ data class StudioSettingsState(
   val playtestAvatarMode: String = "My avatar",
   val playtestAvatarRig: GameAvatarType = GameAvatarType.R15,
   val oauthClientId: String = "",
+  val openCloudApiKey: String = "",
 )
 
 data class OutputLogEntry(

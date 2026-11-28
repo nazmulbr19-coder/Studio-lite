@@ -124,6 +124,11 @@ data class StudioUiState(
   val showMaterialPicker: Boolean = false,
   val insertObjectTargetParentId: String? = null,
   val surfacePickerTargetId: String? = null,
+  val loadingMessage: String? = null,
+  val isDirty: Boolean = false,
+  val pendingUnsavedAction: String? = null,
+  val showSaveFormatDialog: Boolean = false,
+  val saveFormatIsSelection: Boolean = false,
   val toastMessage: String? = null,
 )
 
@@ -257,7 +262,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   fun openRecentPlace(entry: RecentPlaceEntry) {
     if (entry.filePath != null) {
       viewModelScope.launch {
+        _uiState.update { it.copy(loadingMessage = "Loading ${entry.title}...") }
         val (doc, result) = repository.readPlaceFromFile(entry.filePath, entry.title)
+        _uiState.update { it.copy(loadingMessage = null) }
         when (result) {
           is RbxFileCodec.LoadResult.Success -> {
             enterEditorWithDocument(doc, "Loaded ${entry.title} (${result.formatLabel})")
@@ -277,25 +284,126 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   fun openCloudOrLocalPlace(item: CloudPlaceItem) {
     if (item.localFilePath != null) {
       viewModelScope.launch {
+        _uiState.update { it.copy(loadingMessage = "Loading ${item.name}...") }
         val (doc, result) = repository.readPlaceFromFile(item.localFilePath, item.name)
+        _uiState.update { it.copy(loadingMessage = null) }
+        val linked =
+          doc.copy(
+            universeId = item.universeId ?: doc.universeId,
+            placeId = item.rootPlaceId ?: doc.placeId,
+          )
         val note =
           when (result) {
             is RbxFileCodec.LoadResult.Success -> "Loaded ${item.name} (${result.formatLabel})"
             is RbxFileCodec.LoadResult.Error -> "Opened ${item.name} (${result.message})"
           }
-        enterEditorWithDocument(doc, note)
+        enterEditorWithDocument(linked, note)
       }
-    } else {
+      return
+    }
+
+    val placeId = item.rootPlaceId
+    if (placeId == null || placeId <= 0L) {
       openTemplate(item.templateType, item.name)
+      return
+    }
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(loadingMessage = "Downloading ${item.name} from Roblox...") }
+      val account = _uiState.value.activeAccount
+      val apiKey = _uiState.value.settings.openCloudApiKey.ifBlank { null }
+      val resolvedAvatar =
+        item.universeId?.let { accountApi.fetchUniverseAvatarType(it, account?.accessToken) }
+          ?: item.avatarType
+      val downloadRes =
+        accountApi.downloadPlaceBytes(
+          placeId = placeId,
+          versionNumber = null,
+          accessToken = account?.accessToken,
+          openCloudKey = apiKey,
+        )
+      downloadRes
+        .onSuccess { bytes ->
+          val (doc, loadRes) =
+            repository.readPlaceFromBytes(
+              bytes = bytes,
+              title = item.name,
+              universeId = item.universeId,
+              placeId = placeId,
+              avatarType = resolvedAvatar,
+            )
+          _uiState.update { it.copy(loadingMessage = null) }
+          when (loadRes) {
+            is RbxFileCodec.LoadResult.Success -> {
+              enterEditorWithDocument(doc, "Downloaded ${item.name} (${loadRes.formatLabel})")
+              loadRes.notes.forEach { logOutput(it, OutputLogLevel.Warning) }
+            }
+            is RbxFileCodec.LoadResult.Error -> {
+              logOutput(loadRes.message, OutputLogLevel.Warning)
+              showToast("Downloaded bytes could not be parsed — opened editable workspace")
+              enterEditorWithDocument(doc, "Opened cloud-linked workspace for ${item.name}")
+            }
+          }
+        }
+        .onFailure { err ->
+          val services =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+              PlaceTemplates.create(item.templateType)
+            }
+          val fallbackDoc =
+            PlaceDocument(
+              title = item.name,
+              templateType = item.templateType,
+              avatarType = resolvedAvatar,
+              universeId = item.universeId,
+              placeId = placeId,
+              rootServices = services,
+            )
+          _uiState.update { it.copy(loadingMessage = null) }
+          logOutput(err.message ?: "Unable to download place $placeId", OutputLogLevel.Warning)
+          showToast("Place is private/protected — opened linked workspace for ${item.name}")
+          enterEditorWithDocument(
+            fallbackDoc,
+            "Linked ${item.name} (Universe=${item.universeId ?: "?"}, Place=$placeId, Avatar=${resolvedAvatar.displayName})",
+          )
+        }
     }
   }
 
   fun openExternalPlaceUri(uri: Uri, displayName: String) {
     viewModelScope.launch {
+      _uiState.update { it.copy(loadingMessage = "Loading $displayName...") }
       val (doc, result) = repository.readPlaceFromUri(uri, displayName)
+      _uiState.update { it.copy(loadingMessage = null) }
       when (result) {
         is RbxFileCodec.LoadResult.Success -> {
-          enterEditorWithDocument(doc, "Imported $displayName (${result.formatLabel})")
+          if (result.isModelFile && _uiState.value.isInEditor) {
+            val state = _uiState.value
+            val root = state.document.rootServices
+            val targetParent = state.selectedInstanceId ?: "SVC_Workspace"
+            val modelRoots =
+              result.rawRoots
+                .filter { !it.isService && it.className != "Camera" && it.className != "Terrain" }
+                .ifEmpty { result.rawRoots }
+            val updatedTree = DataModelTreeOps.addChildren(root, targetParent, modelRoots)
+            commitTreeChange(
+              updatedTree,
+              "Inserted $displayName (${result.formatLabel}, ${result.instanceCount} instances)",
+            )
+            _uiState.update {
+              it.copy(
+                selectedInstanceId = modelRoots.firstOrNull()?.id ?: targetParent,
+                selectedInstanceIds = modelRoots.map { m -> m.id }.toSet(),
+                expandedNodeIds = it.expandedNodeIds + targetParent,
+              )
+            }
+            showToast("Inserted $displayName")
+          } else {
+            enterEditorWithDocument(
+              doc,
+              "Loaded $displayName (${result.formatLabel}, ${result.instanceCount} instances)",
+            )
+          }
           result.notes.forEach { logOutput(it, OutputLogLevel.Warning) }
         }
         is RbxFileCodec.LoadResult.Error -> {
@@ -308,14 +416,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun savePlaceToDevice() {
     viewModelScope.launch {
-      val currentDoc = _uiState.value.document
+      val state = _uiState.value
+      val currentDoc = state.document
       val savedFile = repository.savePlaceToInternalStorage(currentDoc)
       val updatedDoc =
         currentDoc.copy(
           filePath = savedFile.absolutePath,
           lastModifiedEpochMs = System.currentTimeMillis(),
         )
-      _uiState.update { it.copy(document = updatedDoc) }
+      _uiState.update { it.copy(document = updatedDoc, isDirty = false) }
       repository.recordRecentPlace(
         RecentPlaceEntry(
           id = updatedDoc.id,
@@ -326,17 +435,60 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
       )
       refreshLocalGames()
-      logOutput("Saved place to ${savedFile.name} (.rbxlx)", OutputLogLevel.Info)
-      showToast("Saved ${updatedDoc.title} to device")
+      val extLabel = if (savedFile.extension.equals("rbxl", true)) ".rbxl" else ".rbxlx"
+      logOutput("Saved place to ${savedFile.name} ($extLabel)", OutputLogLevel.Info)
+
+      val uId = updatedDoc.universeId
+      val pId = updatedDoc.placeId
+      val account = state.activeAccount
+      val apiKey = state.settings.openCloudApiKey.ifBlank { null }
+      if (uId != null && pId != null && (account?.isOAuthAuthenticated == true || apiKey != null)) {
+        val rbxlBytes = RbxFileCodec.serializePlaceToBinary(updatedDoc)
+        val uploadRes =
+          accountApi.uploadPlaceVersion(
+            universeId = uId,
+            placeId = pId,
+            versionType = "Saved",
+            rbxlBytes = rbxlBytes,
+            accessToken = account?.accessToken,
+            openCloudKey = apiKey,
+          )
+        uploadRes.onSuccess { ver ->
+          logOutput("Open Cloud Saved Place $pId as Version $ver", OutputLogLevel.Print)
+          showToast("Saved locally & to Roblox (v$ver)")
+        }.onFailure { err ->
+          logOutput("Saved locally; cloud save skipped: ${err.message}", OutputLogLevel.Warning)
+          showToast("Saved ${updatedDoc.title} locally")
+        }
+      } else {
+        showToast("Saved ${updatedDoc.title} to device")
+      }
     }
   }
 
-  fun exportPlaceToUri(uri: Uri) {
+  fun openSaveFormatDialog(isSelection: Boolean) {
+    if (isSelection) {
+      val sel = DataModelTreeOps.findById(_uiState.value.document.rootServices, _uiState.value.selectedInstanceId)
+      if (sel == null || sel.isService) {
+        showToast("Select a non-service object to export")
+        return
+      }
+    }
+    _uiState.update { it.copy(showSaveFormatDialog = true, saveFormatIsSelection = isSelection) }
+  }
+
+  fun dismissSaveFormatDialog() =
+    _uiState.update { it.copy(showSaveFormatDialog = false) }
+
+  fun exportPlaceToUri(uri: Uri, exportBinary: Boolean) {
     viewModelScope.launch {
-      val res = repository.exportPlaceToUri(uri, _uiState.value.document)
-      res.onSuccess {
-        logOutput("Exported ${_uiState.value.document.title}.rbxlx", OutputLogLevel.Info)
-        showToast("Exported Roblox XML place (.rbxlx)")
+      _uiState.update { it.copy(loadingMessage = "Exporting ${_uiState.value.document.title}...") }
+      val res = repository.exportPlaceToUri(uri, _uiState.value.document, exportBinary)
+      _uiState.update { it.copy(loadingMessage = null) }
+      res.onSuccess { ext ->
+        _uiState.update { it.copy(isDirty = false) }
+        logOutput("Exported ${_uiState.value.document.title}$ext", OutputLogLevel.Info)
+        showToast("Exported Roblox place ($ext)")
       }.onFailure { err ->
         showToast("Export failed: ${err.message}")
       }
@@ -352,6 +504,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
       it.copy(
         isInEditor = true,
         isPlaytesting = false,
+        isDirty = false,
+        pendingUnsavedAction = null,
+        loadingMessage = null,
         document = doc,
         selectedInstanceId = firstSelectable,
         selectedInstanceIds = setOf(firstSelectable),
@@ -386,9 +541,74 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun requestNavigateHome() {
+    val state = _uiState.value
+    if (state.isInEditor && state.isDirty) {
+      _uiState.update { it.copy(pendingUnsavedAction = "HOME") }
+    } else {
+      navigateToHomeStartPage()
+    }
+  }
+
+  fun requestNewPlace() {
+    val state = _uiState.value
+    if (state.isInEditor && state.isDirty) {
+      _uiState.update { it.copy(pendingUnsavedAction = "NEW_PLACE") }
+    } else {
+      openTemplate(PlaceTemplateType.Baseplate)
+    }
+  }
+
+  fun dismissUnsavedAction() =
+    _uiState.update { it.copy(pendingUnsavedAction = null) }
+
+  fun discardUnsavedAction() {
+    val action = _uiState.value.pendingUnsavedAction
+    _uiState.update { it.copy(pendingUnsavedAction = null, isDirty = false) }
+    when (action) {
+      "HOME" -> navigateToHomeStartPage()
+      "NEW_PLACE" -> openTemplate(PlaceTemplateType.Baseplate)
+    }
+  }
+
+  fun confirmSaveBeforeUnsavedAction() {
+    val action = _uiState.value.pendingUnsavedAction ?: return
+    _uiState.update { it.copy(pendingUnsavedAction = null) }
+    viewModelScope.launch {
+      val currentDoc = _uiState.value.document
+      val savedFile = repository.savePlaceToInternalStorage(currentDoc)
+      val updatedDoc =
+        currentDoc.copy(
+          filePath = savedFile.absolutePath,
+          lastModifiedEpochMs = System.currentTimeMillis(),
+        )
+      _uiState.update { it.copy(document = updatedDoc, isDirty = false) }
+      repository.recordRecentPlace(
+        RecentPlaceEntry(
+          id = updatedDoc.id,
+          title = updatedDoc.title,
+          subtitle = "Saved • ${savedFile.name}",
+          templateType = updatedDoc.templateType,
+          filePath = savedFile.absolutePath,
+        )
+      )
+      when (action) {
+        "HOME" -> navigateToHomeStartPage()
+        "NEW_PLACE" -> openTemplate(PlaceTemplateType.Baseplate)
+      }
+    }
+  }
+
   fun navigateToHomeStartPage() {
     if (_uiState.value.isPlaytesting) stopPlaytest()
-    _uiState.update { it.copy(isInEditor = false, isViewportFullscreen = false) }
+    _uiState.update {
+      it.copy(
+        isInEditor = false,
+        isViewportFullscreen = false,
+        pendingUnsavedAction = null,
+        isDirty = false,
+      )
+    }
     refreshLocalGames()
   }
 
@@ -609,7 +829,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun updateAvatarType(type: GameAvatarType) {
     _uiState.update { state ->
-      state.copy(document = state.document.copy(avatarType = type))
+      state.copy(document = state.document.copy(avatarType = type), isDirty = true)
     }
     logOutput("Game Settings: Avatar type set to ${type.displayName}", OutputLogLevel.Info)
   }
@@ -617,7 +837,58 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   fun renamePlace(newTitle: String) {
     val clean = newTitle.trim()
     if (clean.isEmpty()) return
-    _uiState.update { it.copy(document = it.document.copy(title = clean)) }
+    _uiState.update { it.copy(document = it.document.copy(title = clean), isDirty = true) }
+  }
+
+  fun updateGameSettings(
+    title: String,
+    avatarType: GameAvatarType,
+    gravity: Float,
+    walkSpeed: Float,
+    jumpPower: Float,
+  ) {
+    val cleanTitle = title.trim().ifEmpty { _uiState.value.document.title }
+    var services = _uiState.value.document.rootServices
+    val ws = DataModelTreeOps.findService(services, "Workspace")
+    if (ws != null) {
+      services =
+        DataModelTreeOps.updateNode(services, ws.id) { node ->
+          node.copy(attributes = node.attributes + ("Gravity" to gravity.toString()))
+        }
+    }
+    val sp = DataModelTreeOps.findService(services, "StarterPlayer")
+    if (sp != null) {
+      services =
+        DataModelTreeOps.updateNode(services, sp.id) { node ->
+          node.copy(
+            attributes =
+              node.attributes +
+                mapOf(
+                  "CharacterWalkSpeed" to walkSpeed.toString(),
+                  "CharacterJumpPower" to jumpPower.toString(),
+                )
+          )
+        }
+    }
+    _uiState.update { state ->
+      state.copy(
+        isDirty = true,
+        document =
+          state.document.copy(
+            title = cleanTitle,
+            avatarType = avatarType,
+            gravity = gravity,
+            walkSpeed = walkSpeed,
+            jumpPower = jumpPower,
+            rootServices = services,
+          ),
+      )
+    }
+    logOutput(
+      "Game Settings updated: \"$cleanTitle\", Avatar=${avatarType.displayName}, Gravity=$gravity, WalkSpeed=$walkSpeed, JumpPower=$jumpPower",
+      OutputLogLevel.Info,
+    )
+    showToast("Saved Game Settings")
   }
 
   // Ribbon & Tools
@@ -870,6 +1141,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { state ->
       state.copy(
         document = state.document.copy(rootServices = newServices),
+        isDirty = true,
         canUndo = undoStack.isNotEmpty(),
         canRedo = false,
       )
@@ -1007,6 +1279,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     redoStack.clear()
     _uiState.update {
       it.copy(
+        isDirty = true,
         canUndo = undoStack.isNotEmpty(),
         canRedo = false,
       )
@@ -1214,7 +1487,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { state ->
       val nextTree =
         DataModelTreeOps.updateNode(state.document.rootServices, updatedInstance.id) { updatedInstance }
-      state.copy(document = state.document.copy(rootServices = nextTree))
+      state.copy(document = state.document.copy(rootServices = nextTree), isDirty = true)
     }
   }
 
@@ -1922,17 +2195,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   // File Menu Extensions: Export Selection, Import Model, Publish, Version History, Plugins
-  fun exportSelectionToUri(uri: Uri) {
+  fun exportSelectionToUri(uri: Uri, exportBinary: Boolean) {
     val target = DataModelTreeOps.findById(_uiState.value.document.rootServices, _uiState.value.selectedInstanceId)
     if (target == null || target.isService) {
       showToast("Select a non-service object to export")
       return
     }
     viewModelScope.launch {
-      repository.exportSelectionToUri(uri, target)
-        .onSuccess {
-          logOutput("Exported selection \"${target.name}\" (${target.className}) as Roblox XML Model.", OutputLogLevel.Info)
-          showToast("Exported ${target.name} (.rbxmx)")
+      _uiState.update { it.copy(loadingMessage = "Exporting ${target.name}...") }
+      val res = repository.exportSelectionToUri(uri, target, exportBinary)
+      _uiState.update { it.copy(loadingMessage = null) }
+      res
+        .onSuccess { ext ->
+          logOutput("Exported selection \"${target.name}\" (${target.className}) as $ext.", OutputLogLevel.Info)
+          showToast("Exported ${target.name} ($ext)")
         }
         .onFailure { err ->
           showToast("Export selection failed: ${err.message}")
@@ -1942,7 +2218,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun importModelIntoToolbox(uri: Uri, displayName: String) {
     viewModelScope.launch {
-      repository.readModelFromUri(uri, displayName)
+      _uiState.update { it.copy(loadingMessage = "Importing $displayName...") }
+      val res = repository.readModelFromUri(uri, displayName)
+      _uiState.update { it.copy(loadingMessage = null) }
+      res
         .onSuccess { model ->
           val tbState = _uiState.value.panelStates[StudioPanelId.Toolbox]
           val updatedPanels =
@@ -1978,16 +2257,64 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun publishPlaceToRoblox(placeTitle: String, description: String, publishAsNew: Boolean) {
-    val cleanTitle = placeTitle.trim().ifEmpty { _uiState.value.document.title }
-    val currentDoc = _uiState.value.document.copy(title = cleanTitle)
-    _uiState.update { it.copy(document = currentDoc, showPublishDialog = false) }
+  fun publishPlaceToRoblox(
+    placeTitle: String,
+    description: String,
+    publishAsNew: Boolean,
+    universeId: Long?,
+    placeId: Long?,
+    openCloudKey: String,
+  ) {
+    val state = _uiState.value
+    val cleanTitle = placeTitle.trim().ifEmpty { state.document.title }
+    val resolvedUniverseId = universeId ?: state.document.universeId
+    val resolvedPlaceId = placeId ?: state.document.placeId
+    val effectiveKey = openCloudKey.trim().ifBlank { state.settings.openCloudApiKey }
+
+    val updatedDoc =
+      state.document.copy(
+        title = cleanTitle,
+        universeId = resolvedUniverseId,
+        placeId = resolvedPlaceId,
+      )
+    _uiState.update { it.copy(document = updatedDoc, showPublishDialog = false) }
+
     viewModelScope.launch {
-      val savedFile = repository.savePlaceToInternalStorage(currentDoc)
-      val nextVerNum = (_uiState.value.placeVersions.maxOfOrNull { it.versionNumber } ?: 0) + 1
+      if (openCloudKey.trim().isNotBlank() && openCloudKey.trim() != state.settings.openCloudApiKey) {
+        repository.updateSettings { it.copy(openCloudApiKey = openCloudKey.trim()) }
+      }
+      val savedFile = repository.savePlaceToInternalStorage(updatedDoc)
+      val account = _uiState.value.activeAccount
+      val canUploadCloud =
+        resolvedUniverseId != null &&
+          resolvedPlaceId != null &&
+          (account?.isOAuthAuthenticated == true || effectiveKey.isNotBlank())
+
+      var uploadedVerNum: Int? = null
+      var cloudError: String? = null
+      if (canUploadCloud) {
+        _uiState.update { it.copy(loadingMessage = "Publishing $cleanTitle (.rbxl)...") }
+        val rbxlBytes = RbxFileCodec.serializePlaceToBinary(updatedDoc)
+        accountApi
+          .uploadPlaceVersion(
+            universeId = resolvedUniverseId!!,
+            placeId = resolvedPlaceId!!,
+            versionType = "Published",
+            rbxlBytes = rbxlBytes,
+            accessToken = account?.accessToken,
+            openCloudKey = effectiveKey.ifBlank { null },
+          )
+          .onSuccess { ver -> uploadedVerNum = ver }
+          .onFailure { err -> cloudError = err.message }
+        _uiState.update { it.copy(loadingMessage = null) }
+      }
+
+      val nextVerNum =
+        uploadedVerNum ?: ((_uiState.value.placeVersions.maxOfOrNull { it.versionNumber } ?: 0) + 1)
       val note =
         buildString {
           append(if (publishAsNew) "Published new place" else "Published update")
+          if (uploadedVerNum != null) append(" (Roblox Cloud v$uploadedVerNum)")
           if (description.isNotBlank()) append(": ${description.trim()}")
         }
       val entry =
@@ -1995,23 +2322,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           versionNumber = nextVerNum,
           timestampLabel = timeFmt.format(Date()),
           note = note,
-          snapshot = currentDoc.rootServices,
+          snapshot = updatedDoc.rootServices,
         )
       _uiState.update {
         it.copy(
-          document = currentDoc.copy(filePath = savedFile.absolutePath, lastModifiedEpochMs = System.currentTimeMillis()),
+          document =
+            updatedDoc.copy(
+              filePath = savedFile.absolutePath,
+              lastModifiedEpochMs = System.currentTimeMillis(),
+            ),
+          isDirty = false,
           placeVersions = listOf(entry) + it.placeVersions,
         )
       }
       refreshLocalGames()
-      val account = _uiState.value.activeAccount
-      if (account?.isOAuthAuthenticated == true) {
-        logOutput("Published \"$cleanTitle\" (v$nextVerNum) for @${account.username}.", OutputLogLevel.Print)
-        showToast("Published \"$cleanTitle\" v$nextVerNum")
-      } else {
-        logOutput("Saved & recorded version v$nextVerNum for \"$cleanTitle\" (Sign in via Roblox OAuth in Account menu for Cloud publishing).", OutputLogLevel.Info)
-        showToast("Saved version v$nextVerNum of \"$cleanTitle\"")
+
+      when {
+        uploadedVerNum != null -> {
+          logOutput(
+            "Open Cloud Published \"$cleanTitle\" (Universe=$resolvedUniverseId, Place=$resolvedPlaceId) -> Version $uploadedVerNum",
+            OutputLogLevel.Print,
+          )
+          showToast("Published \"$cleanTitle\" Cloud v$uploadedVerNum")
+        }
+        cloudError != null -> {
+          logOutput("Open Cloud publish failed ($cloudError); saved local snapshot v$nextVerNum.", OutputLogLevel.Warning)
+          showToast("Cloud upload failed; saved v$nextVerNum locally")
+        }
+        else -> {
+          logOutput(
+            "Saved local snapshot v$nextVerNum for \"$cleanTitle\" (Set Universe/Place ID + OAuth/API Key for Open Cloud upload).",
+            OutputLogLevel.Info,
+          )
+          showToast("Saved version v$nextVerNum of \"$cleanTitle\"")
+        }
       }
+    }
+  }
+
+  fun downloadCloudVersion(placeId: Long, versionNumber: Int) {
+    viewModelScope.launch {
+      val state = _uiState.value
+      _uiState.update { it.copy(loadingMessage = "Downloading Place $placeId v$versionNumber...") }
+      val res =
+        accountApi.downloadPlaceBytes(
+          placeId = placeId,
+          versionNumber = versionNumber,
+          accessToken = state.activeAccount?.accessToken,
+          openCloudKey = state.settings.openCloudApiKey.ifBlank { null },
+        )
+      res
+        .onSuccess { bytes ->
+          val title = "${state.document.title}_v$versionNumber"
+          val (doc, loadRes) =
+            repository.readPlaceFromBytes(
+              bytes = bytes,
+              title = title,
+              universeId = state.document.universeId,
+              placeId = placeId,
+              avatarType = state.document.avatarType,
+            )
+          _uiState.update { it.copy(loadingMessage = null) }
+          when (loadRes) {
+            is RbxFileCodec.LoadResult.Success -> {
+              enterEditorWithDocument(doc, "Loaded Cloud Place $placeId v$versionNumber (${loadRes.formatLabel})")
+              loadRes.notes.forEach { logOutput(it, OutputLogLevel.Warning) }
+            }
+            is RbxFileCodec.LoadResult.Error -> {
+              logOutput(loadRes.message, OutputLogLevel.Error)
+              showToast(loadRes.message)
+            }
+          }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(loadingMessage = null) }
+          val msg = err.message ?: "Unable to fetch Place $placeId v$versionNumber"
+          logOutput(msg, OutputLogLevel.Warning)
+          showToast(msg)
+        }
     }
   }
 

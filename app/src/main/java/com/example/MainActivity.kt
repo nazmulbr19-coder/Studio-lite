@@ -37,15 +37,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.StartPageTab
+import com.example.engine.DataModelTreeOps
 import com.example.ui.editor.EditorWorkspaceScreen
 import com.example.ui.modals.AboutMobileStudioModal
 import com.example.ui.modals.AddRobloxAccountDialog
 import com.example.ui.modals.ConfirmRemoveRecentDialog
 import com.example.ui.modals.FlySpeedModal
 import com.example.ui.modals.GameSettingsModal
+import com.example.ui.modals.LoadingProgressOverlay
 import com.example.ui.modals.PlaytestAvatarModal
 import com.example.ui.modals.RobloxAccountModal
+import com.example.ui.modals.SaveFormatChooserDialog
 import com.example.ui.modals.StudioSettingsModal
+import com.example.ui.modals.UnsavedChangesDialog
 import com.example.ui.start.StartPageScreen
 import com.example.ui.theme.MobileStudioTheme
 import com.example.ui.theme.StudioBackground
@@ -110,21 +114,39 @@ fun MobileStudioRoot(
       }
     }
 
-  val exportFileLauncher =
+  val exportBinaryPlaceLauncher =
     rememberLauncherForActivityResult(
-      ActivityResultContracts.CreateDocument("application/xml")
+      ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
       if (uri != null) {
-        viewModel.exportPlaceToUri(uri)
+        viewModel.exportPlaceToUri(uri, exportBinary = true)
       }
     }
 
-  val exportSelectionLauncher =
+  val exportXmlPlaceLauncher =
     rememberLauncherForActivityResult(
       ActivityResultContracts.CreateDocument("application/xml")
     ) { uri: Uri? ->
       if (uri != null) {
-        viewModel.exportSelectionToUri(uri)
+        viewModel.exportPlaceToUri(uri, exportBinary = false)
+      }
+    }
+
+  val exportBinarySelectionLauncher =
+    rememberLauncherForActivityResult(
+      ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+      if (uri != null) {
+        viewModel.exportSelectionToUri(uri, exportBinary = true)
+      }
+    }
+
+  val exportXmlSelectionLauncher =
+    rememberLauncherForActivityResult(
+      ActivityResultContracts.CreateDocument("application/xml")
+    ) { uri: Uri? ->
+      if (uri != null) {
+        viewModel.exportSelectionToUri(uri, exportBinary = false)
       }
     }
 
@@ -158,12 +180,6 @@ fun MobileStudioRoot(
           state = state,
           viewModel = viewModel,
           onOpenFilePicker = { openFileLauncher.launch(arrayOf("*/*")) },
-          onExportPlacePicker = {
-            exportFileLauncher.launch("${state.document.title}.rbxlx")
-          },
-          onExportSelectionPicker = { suggestedName ->
-            exportSelectionLauncher.launch(suggestedName)
-          },
           onImportModelPicker = { importModelLauncher.launch(arrayOf("*/*")) },
           onInstallPluginFilePicker = { installPluginFileLauncher.launch(arrayOf("*/*")) },
         )
@@ -197,7 +213,7 @@ fun MobileStudioRoot(
       onCyclePlaytestAvatar = { viewModel.setPlaytestAvatarDialogVisible(true) },
       onOpenMyGames = {
         viewModel.setAccountModalVisible(false)
-        viewModel.navigateToHomeStartPage()
+        viewModel.requestNavigateHome()
         viewModel.selectStartTab(StartPageTab.MyGames)
       },
       onDismiss = { viewModel.setAccountModalVisible(false) },
@@ -258,8 +274,10 @@ fun MobileStudioRoot(
       visible = state.showGameSettingsModal,
       placeTitle = state.document.title,
       avatarType = state.document.avatarType,
-      onRenamePlace = viewModel::renamePlace,
-      onSelectAvatarType = viewModel::updateAvatarType,
+      gravity = state.document.gravity,
+      walkSpeed = state.document.walkSpeed,
+      jumpPower = state.document.jumpPower,
+      onSaveGameSettings = viewModel::updateGameSettings,
       onDismiss = { viewModel.setGameSettingsModalVisible(false) },
     )
 
@@ -271,6 +289,45 @@ fun MobileStudioRoot(
       },
       onDismiss = { viewModel.setFlySpeedModalVisible(false) },
     )
+
+    val exportBaseName =
+      if (state.saveFormatIsSelection) {
+        DataModelTreeOps.findById(state.document.rootServices, state.selectedInstanceId)?.name
+          ?: "Model"
+      } else {
+        state.document.title
+      }
+
+    SaveFormatChooserDialog(
+      visible = state.showSaveFormatDialog,
+      isSelectionExport = state.saveFormatIsSelection,
+      baseName = exportBaseName,
+      onChooseBinary = {
+        if (state.saveFormatIsSelection) {
+          exportBinarySelectionLauncher.launch("${exportBaseName}.rbxm")
+        } else {
+          exportBinaryPlaceLauncher.launch("${exportBaseName}.rbxl")
+        }
+      },
+      onChooseXml = {
+        if (state.saveFormatIsSelection) {
+          exportXmlSelectionLauncher.launch("${exportBaseName}.rbxmx")
+        } else {
+          exportXmlPlaceLauncher.launch("${exportBaseName}.rbxlx")
+        }
+      },
+      onDismiss = viewModel::dismissSaveFormatDialog,
+    )
+
+    UnsavedChangesDialog(
+      placeTitle = state.document.title,
+      visible = state.pendingUnsavedAction != null,
+      onSaveAndContinue = viewModel::confirmSaveBeforeUnsavedAction,
+      onDiscardAndContinue = viewModel::discardUnsavedAction,
+      onDismiss = viewModel::dismissUnsavedAction,
+    )
+
+    LoadingProgressOverlay(message = state.loadingMessage)
 
     // Studio Toast Pill
     AnimatedVisibility(
