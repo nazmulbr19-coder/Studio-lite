@@ -87,8 +87,36 @@ enum class DockZone {
 data class PanelDockState(
   val panelId: StudioPanelId,
   val zone: DockZone,
+  val lastDockedZone: DockZone = if (zone == DockZone.Floating || zone == DockZone.Hidden) DockZone.Right else zone,
   val floatX: Float = 40f,
   val floatY: Float = 120f,
   val floatWidthDp: Float = 260f,
   val floatHeightDp: Float = 300f,
+)
+
+data class DockLayoutMetrics(
+  val leftWidthDp: Float = 200f,
+  val rightWidthDp: Float = 220f,
+  val topHeightDp: Float = 160f,
+  val bottomHeightDp: Float = 175f,
+  val leftStackRatio: Float = 0.5f,
+  val rightStackRatio: Float = 0.5f,
+  val topStackRatio: Float = 0.5f,
+  val bottomStackRatio: Float = 0.5f,
+)
+
+data class InstalledPlugin(
+  val id: String,
+  val name: String,
+  val sourceLabel: String,
+  val enabled: Boolean = true,
+  val ribbonLabel: String = name.take(14),
+  val actionCount: Int = 0,
+)
+
+data class PlaceVersionEntry(
+  val versionNumber: Int,
+  val timestampLabel: String,
+  val note: String,
+  val snapshot: List<com.example.engine.RobloxInstance>,
 )

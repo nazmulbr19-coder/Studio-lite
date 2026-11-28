@@ -262,6 +262,55 @@ class StudioRepository(private val context: Context) {
       }
     }
 
+  suspend fun exportSelectionToUri(uri: Uri, instance: com.example.engine.RobloxInstance): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      try {
+        val xml = RbxFileCodec.serializeInstancesToXml(listOf(instance))
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+          out.write(xml.toByteArray(Charsets.UTF_8))
+        } ?: return@withContext Result.failure(IllegalStateException("Could not open output stream"))
+        Result.success(Unit)
+      } catch (e: Exception) {
+        Result.failure(e)
+      }
+    }
+
+  suspend fun readModelFromUri(uri: Uri, displayName: String): Result<com.example.engine.RobloxInstance> =
+    withContext(Dispatchers.IO) {
+      try {
+        val bytes =
+          context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: return@withContext Result.failure(IllegalStateException("Unable to read file stream."))
+        val cleanName = displayName.substringBeforeLast(".").ifBlank { "ImportedModel" }
+        if (displayName.endsWith(".lua", true) || displayName.endsWith(".luau", true)) {
+          val scriptText = String(bytes, Charsets.UTF_8)
+          return@withContext Result.success(
+            com.example.engine.RobloxInstance(
+              className = "Script",
+              name = cleanName,
+              attributes = mapOf("Source" to scriptText),
+            )
+          )
+        }
+        when (val res = RbxFileCodec.loadPlace(bytes, displayName)) {
+          is RbxFileCodec.LoadResult.Success -> {
+            val ws = com.example.engine.DataModelTreeOps.findService(res.services, "Workspace")
+            val candidate =
+              ws?.children?.firstOrNull { it.className != "Camera" && it.className != "Terrain" }
+                ?: com.example.engine.RobloxInstance(
+                  className = "Model",
+                  name = cleanName,
+                  children = ws?.children?.filter { it.className != "Camera" && it.className != "Terrain" } ?: emptyList(),
+                )
+            Result.success(candidate.copy(name = cleanName))
+          }
+          is RbxFileCodec.LoadResult.Error -> Result.failure(IllegalStateException(res.message))
+        }
+      } catch (e: Exception) {
+        Result.failure(e)
+      }
+    }
+
   private fun parseRecents(json: String?): List<RecentPlaceEntry> {
     if (json.isNullOrBlank()) return emptyList()
     return try {

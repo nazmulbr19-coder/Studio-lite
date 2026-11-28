@@ -119,6 +119,31 @@ fun MobileStudioRoot(
       }
     }
 
+  val exportSelectionLauncher =
+    rememberLauncherForActivityResult(
+      ActivityResultContracts.CreateDocument("application/xml")
+    ) { uri: Uri? ->
+      if (uri != null) {
+        viewModel.exportSelectionToUri(uri)
+      }
+    }
+
+  val importModelLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+      if (uri != null) {
+        val name = resolveDisplayName(context, uri)
+        viewModel.importModelIntoToolbox(uri, name)
+      }
+    }
+
+  val installPluginFileLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+      if (uri != null) {
+        val name = resolveDisplayName(context, uri)
+        viewModel.installPluginFromFile(uri, name)
+      }
+    }
+
   LaunchedEffect(state.toastMessage) {
     if (state.toastMessage != null) {
       delay(2600L)
@@ -136,6 +161,11 @@ fun MobileStudioRoot(
           onExportPlacePicker = {
             exportFileLauncher.launch("${state.document.title}.rbxlx")
           },
+          onExportSelectionPicker = { suggestedName ->
+            exportSelectionLauncher.launch(suggestedName)
+          },
+          onImportModelPicker = { importModelLauncher.launch(arrayOf("*/*")) },
+          onInstallPluginFilePicker = { installPluginFileLauncher.launch(arrayOf("*/*")) },
         )
       } else {
         StartPageScreen(

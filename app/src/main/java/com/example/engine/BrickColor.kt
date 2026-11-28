@@ -87,6 +87,8 @@ data class BrickColor(
     val MediumStoneGrey = BrickColor(194, "Medium stone grey", 163, 162, 165)
     val DarkStoneGrey = BrickColor(199, "Dark stone grey", 99, 95, 98)
     val BrightBlue = BrickColor(23, "Bright blue", 13, 105, 172)
+    val BrightYellow = BrickColor(24, "Bright yellow", 245, 205, 48)
+    val BrightGreen = BrickColor(37, "Bright green", 75, 151, 75)
 
     fun fromId(id: Int): BrickColor =
       palette64.firstOrNull { it.id == id } ?: MediumStoneGrey

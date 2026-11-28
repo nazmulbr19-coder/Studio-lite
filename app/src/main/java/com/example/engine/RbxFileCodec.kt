@@ -304,13 +304,16 @@ object RbxFileCodec {
     return baseServices
   }
 
-  fun serializePlaceToXml(doc: PlaceDocument): String {
+  fun serializePlaceToXml(doc: PlaceDocument): String =
+    serializeInstancesToXml(doc.rootServices)
+
+  fun serializeInstancesToXml(instances: List<RobloxInstance>): String {
     val sb = StringBuilder()
     sb.appendLine("""<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">""")
     sb.appendLine("""  <External>null</External>""")
     sb.appendLine("""  <External>nil</External>""")
-    for (service in doc.rootServices) {
-      writeXmlItem(sb, service, indent = 2)
+    for (item in instances) {
+      writeXmlItem(sb, item, indent = 2)
     }
     sb.appendLine("</roblox>")
     return sb.toString()

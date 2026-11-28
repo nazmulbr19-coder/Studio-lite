@@ -346,19 +346,52 @@ object PlaceTemplates {
           position = Vector3(0f, 0.5f, 0f),
           size = Vector3(12f, 1f, 12f),
           anchored = true,
-          attributes = mapOf("Neutral" to "true", "Duration" to "0"),
+          attributes = mapOf(
+            "Neutral" to "true",
+            "Duration" to "0",
+            "AllowTeamChangeOnTouch" to "false",
+            "TeamColor" to "Medium stone grey",
+            "Enabled" to "true",
+          ),
+        )
+      "MeshPart" ->
+        RobloxInstance(
+          className = "MeshPart",
+          name = "MeshPart",
+          position = Vector3(0f, 2f, 0f),
+          size = Vector3(4f, 4f, 4f),
+          anchored = true,
+          attributes = mapOf("MeshId" to "", "TextureID" to ""),
+        )
+      "Seat" ->
+        RobloxInstance(
+          className = "Seat",
+          name = "Seat",
+          position = Vector3(0f, 1f, 0f),
+          size = Vector3(2f, 1f, 2f),
+          anchored = true,
+          attributes = mapOf("Disabled" to "false"),
+        )
+      "VehicleSeat" ->
+        RobloxInstance(
+          className = "VehicleSeat",
+          name = "VehicleSeat",
+          position = Vector3(0f, 1f, 0f),
+          size = Vector3(2f, 1f, 2f),
+          anchored = false,
+          attributes = mapOf("MaxSpeed" to "25", "Torque" to "10", "TurnSpeed" to "1"),
         )
       "Script" ->
         RobloxInstance(
           className = "Script",
           name = "Script",
-          attributes = mapOf("Source" to "print(\"Hello world!\")\n"),
+          attributes = mapOf("Source" to "print(\"Hello world!\")\n", "Disabled" to "false", "RunContext" to "Legacy"),
         )
       "LocalScript" ->
         RobloxInstance(
           className = "LocalScript",
           name = "LocalScript",
-          attributes = mapOf("Source" to "print(\"Hello from client!\")\n"),
+          attributes = mapOf("Source" to "print(\"Hello from client!\")\n", "Disabled" to "false"),
         )
       "ModuleScript" ->
         RobloxInstance(
@@ -367,46 +400,109 @@ object PlaceTemplates {
           attributes = mapOf("Source" to "local module = {}\nreturn module\n"),
         )
       "Folder" -> RobloxInstance(className = "Folder", name = "Folder")
-      "Model" -> RobloxInstance(className = "Model", name = "Model")
-      "ScreenGui" -> RobloxInstance(className = "ScreenGui", name = "ScreenGui")
+      "Model" -> RobloxInstance(className = "Model", name = "Model", attributes = mapOf("WorldPivot" to "0, 0, 0"))
+      "ScreenGui" ->
+        RobloxInstance(
+          className = "ScreenGui",
+          name = "ScreenGui",
+          attributes = mapOf("Enabled" to "true", "ResetOnSpawn" to "true", "IgnoreGuiInset" to "false", "DisplayOrder" to "0"),
+        )
+      "BillboardGui" ->
+        RobloxInstance(
+          className = "BillboardGui",
+          name = "BillboardGui",
+          attributes = mapOf("Enabled" to "true", "Size" to "{0, 200}, {0, 50}", "MaxDistance" to "100"),
+        )
+      "SurfaceGui" ->
+        RobloxInstance(
+          className = "SurfaceGui",
+          name = "SurfaceGui",
+          attributes = mapOf("Enabled" to "true", "Face" to "Front"),
+        )
       "Frame" ->
         RobloxInstance(
           className = "Frame",
           name = "Frame",
-          attributes = mapOf("Size" to "{0, 200}, {0, 120}", "Position" to "{0.5, -100}, {0.5, -60}"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Size" to "{0, 200}, {0, 120}",
+            "Position" to "{0.5, -100}, {0.5, -60}",
+            "BackgroundColor3" to "255, 255, 255",
+            "BackgroundTransparency" to "0",
+          ),
         )
       "TextLabel" ->
         RobloxInstance(
           className = "TextLabel",
           name = "TextLabel",
-          attributes = mapOf("Text" to "Label", "Size" to "{0, 200}, {0, 50}"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Text" to "Label",
+            "TextSize" to "14",
+            "Font" to "SourceSans",
+            "TextColor3" to "0, 0, 0",
+            "Size" to "{0, 200}, {0, 50}",
+            "BackgroundTransparency" to "0",
+          ),
         )
       "TextButton" ->
         RobloxInstance(
           className = "TextButton",
           name = "TextButton",
-          attributes = mapOf("Text" to "Button", "Size" to "{0, 180}, {0, 48}"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Text" to "Button",
+            "TextSize" to "14",
+            "Font" to "SourceSans",
+            "TextColor3" to "0, 0, 0",
+            "Size" to "{0, 180}, {0, 48}",
+          ),
         )
       "TextBox" ->
         RobloxInstance(
           className = "TextBox",
           name = "TextBox",
-          attributes = mapOf("PlaceholderText" to "Enter text...", "Size" to "{0, 200}, {0, 44}"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Text" to "",
+            "PlaceholderText" to "Enter text...",
+            "TextSize" to "14",
+            "Font" to "SourceSans",
+            "Size" to "{0, 200}, {0, 44}",
+          ),
         )
       "ImageLabel" ->
         RobloxInstance(
           className = "ImageLabel",
           name = "ImageLabel",
-          attributes = mapOf("Image" to "rbxasset://textures/ui/GuiImagePlaceholder.png"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Image" to "rbxasset://textures/ui/GuiImagePlaceholder.png",
+            "Size" to "{0, 100}, {0, 100}",
+          ),
         )
       "ImageButton" ->
         RobloxInstance(
           className = "ImageButton",
           name = "ImageButton",
-          attributes = mapOf("Image" to "rbxasset://textures/ui/GuiImagePlaceholder.png"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Image" to "rbxasset://textures/ui/GuiImagePlaceholder.png",
+            "Size" to "{0, 100}, {0, 100}",
+          ),
         )
-      "ScrollingFrame" -> RobloxInstance(className = "ScrollingFrame", name = "ScrollingFrame")
-      "CanvasGroup" -> RobloxInstance(className = "CanvasGroup", name = "CanvasGroup")
+      "ScrollingFrame" ->
+        RobloxInstance(
+          className = "ScrollingFrame",
+          name = "ScrollingFrame",
+          attributes = mapOf("Visible" to "true", "Size" to "{0, 220}, {0, 180}", "CanvasSize" to "{0, 0}, {2, 0}"),
+        )
+      "CanvasGroup" ->
+        RobloxInstance(
+          className = "CanvasGroup",
+          name = "CanvasGroup",
+          attributes = mapOf("Visible" to "true", "GroupTransparency" to "0", "Size" to "{0, 200}, {0, 120}"),
+        )
       "UICorner" ->
         RobloxInstance(
           className = "UICorner",
@@ -417,40 +513,469 @@ object PlaceTemplates {
         RobloxInstance(
           className = "UIStroke",
           name = "UIStroke",
-          attributes = mapOf("Thickness" to "2"),
+          attributes = mapOf("Thickness" to "2", "Enabled" to "true", "Transparency" to "0"),
         )
-      "UIGradient" -> RobloxInstance(className = "UIGradient", name = "UIGradient")
-      "UIPadding" -> RobloxInstance(className = "UIPadding", name = "UIPadding")
-      "Attachment" -> RobloxInstance(className = "Attachment", name = "Attachment")
+      "UIGradient" ->
+        RobloxInstance(
+          className = "UIGradient",
+          name = "UIGradient",
+          attributes = mapOf("Enabled" to "true", "Rotation" to "0"),
+        )
+      "UIPadding" ->
+        RobloxInstance(
+          className = "UIPadding",
+          name = "UIPadding",
+          attributes = mapOf("PaddingTop" to "0, 8", "PaddingBottom" to "0, 8", "PaddingLeft" to "0, 8", "PaddingRight" to "0, 8"),
+        )
+      "UIListLayout" ->
+        RobloxInstance(
+          className = "UIListLayout",
+          name = "UIListLayout",
+          attributes = mapOf("Padding" to "0, 6", "FillDirection" to "Vertical"),
+        )
+      "UIGridLayout" ->
+        RobloxInstance(
+          className = "UIGridLayout",
+          name = "UIGridLayout",
+          attributes = mapOf("CellSize" to "{0, 100}, {0, 100}", "CellPadding" to "{0, 5}, {0, 5}"),
+        )
+      "Attachment" -> RobloxInstance(className = "Attachment", name = "Attachment", attributes = mapOf("Visible" to "false"))
       "ParticleEmitter" ->
         RobloxInstance(
           className = "ParticleEmitter",
           name = "ParticleEmitter",
-          attributes = mapOf("Rate" to "20", "Lifetime" to "5, 10"),
+          attributes = mapOf("Enabled" to "true", "Rate" to "20", "Lifetime" to "5, 10", "Speed" to "5, 5"),
         )
-      "WeldConstraint" -> RobloxInstance(className = "WeldConstraint", name = "WeldConstraint")
+      "PointLight" ->
+        RobloxInstance(
+          className = "PointLight",
+          name = "PointLight",
+          attributes = mapOf("Enabled" to "true", "Brightness" to "1", "Range" to "8", "Shadows" to "false"),
+        )
+      "SpotLight" ->
+        RobloxInstance(
+          className = "SpotLight",
+          name = "SpotLight",
+          attributes = mapOf("Enabled" to "true", "Brightness" to "1", "Range" to "16", "Angle" to "90"),
+        )
+      "SurfaceLight" ->
+        RobloxInstance(
+          className = "SurfaceLight",
+          name = "SurfaceLight",
+          attributes = mapOf("Enabled" to "true", "Brightness" to "1", "Range" to "16", "Face" to "Front"),
+        )
+      "Highlight" ->
+        RobloxInstance(
+          className = "Highlight",
+          name = "Highlight",
+          attributes = mapOf("Enabled" to "true", "FillTransparency" to "0.5", "OutlineTransparency" to "0"),
+        )
+      "WeldConstraint" ->
+        RobloxInstance(className = "WeldConstraint", name = "WeldConstraint", attributes = mapOf("Enabled" to "true"))
       "NoCollisionConstraint" ->
-        RobloxInstance(className = "NoCollisionConstraint", name = "NoCollisionConstraint")
+        RobloxInstance(className = "NoCollisionConstraint", name = "NoCollisionConstraint", attributes = mapOf("Enabled" to "true"))
+      "HingeConstraint" ->
+        RobloxInstance(className = "HingeConstraint", name = "HingeConstraint", attributes = mapOf("Enabled" to "true"))
+      "RopeConstraint" ->
+        RobloxInstance(className = "RopeConstraint", name = "RopeConstraint", attributes = mapOf("Enabled" to "true", "Length" to "5"))
+      "ClickDetector" ->
+        RobloxInstance(className = "ClickDetector", name = "ClickDetector", attributes = mapOf("MaxActivationDistance" to "32"))
+      "ProximityPrompt" ->
+        RobloxInstance(
+          className = "ProximityPrompt",
+          name = "ProximityPrompt",
+          attributes = mapOf("Enabled" to "true", "ActionText" to "Interact", "ObjectText" to "", "MaxActivationDistance" to "10"),
+        )
+      "Sound" ->
+        RobloxInstance(
+          className = "Sound",
+          name = "Sound",
+          attributes = mapOf("SoundId" to "", "Volume" to "0.5", "Playing" to "false", "Looped" to "false"),
+        )
+      "RemoteEvent" -> RobloxInstance(className = "RemoteEvent", name = "RemoteEvent")
+      "RemoteFunction" -> RobloxInstance(className = "RemoteFunction", name = "RemoteFunction")
+      "BindableEvent" -> RobloxInstance(className = "BindableEvent", name = "BindableEvent")
+      "StringValue" -> RobloxInstance(className = "StringValue", name = "Value", attributes = mapOf("Value" to ""))
+      "IntValue" -> RobloxInstance(className = "IntValue", name = "Value", attributes = mapOf("Value" to "0"))
+      "NumberValue" -> RobloxInstance(className = "NumberValue", name = "Value", attributes = mapOf("Value" to "0"))
+      "BoolValue" -> RobloxInstance(className = "BoolValue", name = "Value", attributes = mapOf("Value" to "false"))
+      "ObjectValue" -> RobloxInstance(className = "ObjectValue", name = "Value")
       "Team" ->
         RobloxInstance(
           className = "Team",
           name = "Team",
           color = BrickColor.BrightBlue.color3,
           brickColorName = BrickColor.BrightBlue.name,
-          attributes = mapOf("AutoAssignable" to "true"),
+          attributes = mapOf("AutoAssignable" to "true", "TeamColor" to "Bright blue"),
         )
       "Texture" ->
         RobloxInstance(
           className = "Texture",
           name = "Texture",
-          attributes = mapOf("Face" to "Top", "StudsPerTileU" to "2", "StudsPerTileV" to "2"),
+          transparency = 0f,
+          attributes = mapOf("Face" to "Top", "StudsPerTileU" to "2", "StudsPerTileV" to "2", "Texture" to ""),
         )
       "Decal" ->
         RobloxInstance(
           className = "Decal",
           name = "Decal",
-          attributes = mapOf("Face" to "Top"),
+          transparency = 0f,
+          attributes = mapOf("Face" to "Top", "Texture" to ""),
+        )
+      "Sky" ->
+        RobloxInstance(
+          className = "Sky",
+          name = "Sky",
+          attributes = mapOf("SunAngularSize" to "11", "MoonAngularSize" to "11", "StarCount" to "3000"),
+        )
+      "Atmosphere" ->
+        RobloxInstance(
+          className = "Atmosphere",
+          name = "Atmosphere",
+          attributes = mapOf("Density" to "0.3", "Offset" to "0.25", "Glare" to "0", "Haze" to "0"),
+        )
+      "KeyframeSequence" ->
+        RobloxInstance(
+          className = "KeyframeSequence",
+          name = "KeyframeSequence",
+          attributes = mapOf("Loop" to "true", "Priority" to "Action"),
+        )
+      "Animation" ->
+        RobloxInstance(
+          className = "Animation",
+          name = "Animation",
+          attributes = mapOf("AnimationId" to "rbxassetid://0"),
+        )
+      "Accessory" ->
+        RobloxInstance(
+          className = "Accessory",
+          name = "Accessory",
+          children =
+            listOf(
+              RobloxInstance(
+                className = "Part",
+                name = "Handle",
+                size = Vector3(1f, 1f, 1f),
+                anchored = false,
+                canCollide = false,
+              )
+            ),
         )
       else -> RobloxInstance(className = className, name = className)
     }
+
+  data class InsertableClassMeta(
+    val className: String,
+    val category: String,
+    val summary: String,
+  )
+
+  val insertableClassCatalog: List<InsertableClassMeta> =
+    listOf(
+      InsertableClassMeta("Part", "3D Objects", "Standard BasePart block primitive"),
+      InsertableClassMeta("MeshPart", "3D Objects", "Custom 3D mesh BasePart"),
+      InsertableClassMeta("WedgePart", "3D Objects", "Sloped wedge BasePart"),
+      InsertableClassMeta("CornerWedgePart", "3D Objects", "Corner sloped wedge BasePart"),
+      InsertableClassMeta("TrussPart", "3D Objects", "Climbable truss lattice part"),
+      InsertableClassMeta("SpawnLocation", "Gameplay", "Player spawn pad with TeamColor"),
+      InsertableClassMeta("Seat", "Gameplay", "Interactive sitting part"),
+      InsertableClassMeta("VehicleSeat", "Gameplay", "Driver seat with throttle & steer"),
+      InsertableClassMeta("Model", "Containers", "Physical grouping container with PrimaryPart"),
+      InsertableClassMeta("Folder", "Containers", "Organizational hierarchy container"),
+      InsertableClassMeta("Script", "Scripting", "Server-side Luau script"),
+      InsertableClassMeta("LocalScript", "Scripting", "Client-side Luau script"),
+      InsertableClassMeta("ModuleScript", "Scripting", "Reusable Luau module"),
+      InsertableClassMeta("RemoteEvent", "Networking", "Client-server asynchronous event"),
+      InsertableClassMeta("RemoteFunction", "Networking", "Client-server synchronous callback"),
+      InsertableClassMeta("BindableEvent", "Networking", "Same-context custom event"),
+      InsertableClassMeta("ScreenGui", "UI", "Root 2D screen container (StarterGui)"),
+      InsertableClassMeta("BillboardGui", "UI", "3D world-space floating UI container"),
+      InsertableClassMeta("SurfaceGui", "UI", "UI rendered onto a BasePart face"),
+      InsertableClassMeta("Frame", "UI", "Rectangular GuiObject container"),
+      InsertableClassMeta("ScrollingFrame", "UI", "Scrollable UI canvas container"),
+      InsertableClassMeta("CanvasGroup", "UI", "Grouped UI transparency compositor"),
+      InsertableClassMeta("TextLabel", "UI", "Non-editable text display"),
+      InsertableClassMeta("TextButton", "UI", "Interactive clickable text button"),
+      InsertableClassMeta("TextBox", "UI", "Editable player text field"),
+      InsertableClassMeta("ImageLabel", "UI", "2D image display element"),
+      InsertableClassMeta("ImageButton", "UI", "Interactive clickable image button"),
+      InsertableClassMeta("UICorner", "UI Modifiers", "Rounded corner modifier"),
+      InsertableClassMeta("UIStroke", "UI Modifiers", "Border or text outline stroke"),
+      InsertableClassMeta("UIGradient", "UI Modifiers", "ColorSequence gradient overlay"),
+      InsertableClassMeta("UIPadding", "UI Modifiers", "Inner padding offsets"),
+      InsertableClassMeta("UIListLayout", "UI Modifiers", "Automatic vertical/horizontal list"),
+      InsertableClassMeta("UIGridLayout", "UI Modifiers", "Automatic grid cell layout"),
+      InsertableClassMeta("Texture", "Textures", "Tiled surface image on a Part face"),
+      InsertableClassMeta("Decal", "Textures", "Stretched surface image on a Part face"),
+      InsertableClassMeta("PointLight", "Lighting", "Omnidirectional point light"),
+      InsertableClassMeta("SpotLight", "Lighting", "Directional cone spotlight"),
+      InsertableClassMeta("SurfaceLight", "Lighting", "Area light emitted from a Part face"),
+      InsertableClassMeta("Highlight", "Effects", "Outline & fill highlight effect"),
+      InsertableClassMeta("ParticleEmitter", "Effects", "2D billboard particle system"),
+      InsertableClassMeta("Sky", "Lighting", "Skybox & celestial bodies"),
+      InsertableClassMeta("Atmosphere", "Lighting", "Volumetric sky & haze scattering"),
+      InsertableClassMeta("Attachment", "Constraints", "3D offset anchor point on a Part"),
+      InsertableClassMeta("WeldConstraint", "Constraints", "Rigid weld joining two BaseParts"),
+      InsertableClassMeta("NoCollisionConstraint", "Constraints", "Disables collision between two parts"),
+      InsertableClassMeta("HingeConstraint", "Constraints", "Rotational mechanical hinge"),
+      InsertableClassMeta("RopeConstraint", "Constraints", "Flexible rope tether constraint"),
+      InsertableClassMeta("ClickDetector", "Interaction", "Detects mouse/tap clicks on a Part"),
+      InsertableClassMeta("ProximityPrompt", "Interaction", "Context prompt when player is nearby"),
+      InsertableClassMeta("Sound", "Audio", "Spatial or global audio playback"),
+      InsertableClassMeta("Team", "Teams", "Player team definition (Teams service)"),
+      InsertableClassMeta("StringValue", "Values", "Stores a string value"),
+      InsertableClassMeta("IntValue", "Values", "Stores a 64-bit integer value"),
+      InsertableClassMeta("NumberValue", "Values", "Stores a double-precision number"),
+      InsertableClassMeta("BoolValue", "Values", "Stores a boolean value"),
+      InsertableClassMeta("ObjectValue", "Values", "Stores an Instance reference"),
+      InsertableClassMeta("Accessory", "Avatar", "Wearable avatar accessory with Handle"),
+      InsertableClassMeta("Animation", "Avatar", "Animation asset reference"),
+      InsertableClassMeta("KeyframeSequence", "Avatar", "Editable animation keyframes"),
+    )
+
+  fun createCharacterRig(
+    rigType: GameAvatarType,
+    origin: Vector3 = Vector3(0f, 3f, 0f),
+    rigName: String = "Dummy",
+  ): RobloxInstance {
+    val skinColor = BrickColor.BrightYellow.color3
+    val torsoColor = BrickColor.BrightBlue.color3
+    val legColor = BrickColor.BrightGreen.color3
+    val baseY = origin.y
+    val cx = origin.x
+    val cz = origin.z
+
+    val parts =
+      if (rigType == GameAvatarType.R6) {
+        listOf(
+          RobloxInstance(
+            className = "Humanoid",
+            name = "Humanoid",
+            attributes = mapOf("RigType" to "R6", "WalkSpeed" to "16", "JumpPower" to "50", "Health" to "100"),
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "HumanoidRootPart",
+            position = Vector3(cx, baseY + 3f, cz),
+            size = Vector3(2f, 2f, 1f),
+            transparency = 1f,
+            anchored = true,
+            canCollide = false,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Torso",
+            position = Vector3(cx, baseY + 3f, cz),
+            size = Vector3(2f, 2f, 1f),
+            color = torsoColor,
+            brickColorName = BrickColor.BrightBlue.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Head",
+            position = Vector3(cx, baseY + 4.5f, cz),
+            size = Vector3(2f, 1f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Left Arm",
+            position = Vector3(cx - 1.5f, baseY + 3f, cz),
+            size = Vector3(1f, 2f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Right Arm",
+            position = Vector3(cx + 1.5f, baseY + 3f, cz),
+            size = Vector3(1f, 2f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Left Leg",
+            position = Vector3(cx - 0.5f, baseY + 1f, cz),
+            size = Vector3(1f, 2f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Right Leg",
+            position = Vector3(cx + 0.5f, baseY + 1f, cz),
+            size = Vector3(1f, 2f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+        )
+      } else {
+        listOf(
+          RobloxInstance(
+            className = "Humanoid",
+            name = "Humanoid",
+            attributes = mapOf("RigType" to "R15", "WalkSpeed" to "16", "JumpPower" to "50", "Health" to "100"),
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "HumanoidRootPart",
+            position = Vector3(cx, baseY + 3f, cz),
+            size = Vector3(2f, 2f, 1f),
+            transparency = 1f,
+            anchored = true,
+            canCollide = false,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LowerTorso",
+            position = Vector3(cx, baseY + 2.2f, cz),
+            size = Vector3(2f, 0.4f, 1f),
+            color = torsoColor,
+            brickColorName = BrickColor.BrightBlue.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "UpperTorso",
+            position = Vector3(cx, baseY + 3.2f, cz),
+            size = Vector3(2f, 1.6f, 1f),
+            color = torsoColor,
+            brickColorName = BrickColor.BrightBlue.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "Head",
+            position = Vector3(cx, baseY + 4.6f, cz),
+            size = Vector3(1.2f, 1.2f, 1.2f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LeftUpperArm",
+            position = Vector3(cx - 1.5f, baseY + 3.5f, cz),
+            size = Vector3(1f, 0.8f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LeftLowerArm",
+            position = Vector3(cx - 1.5f, baseY + 2.7f, cz),
+            size = Vector3(1f, 0.7f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LeftHand",
+            position = Vector3(cx - 1.5f, baseY + 2.15f, cz),
+            size = Vector3(1f, 0.3f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "RightUpperArm",
+            position = Vector3(cx + 1.5f, baseY + 3.5f, cz),
+            size = Vector3(1f, 0.8f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "RightLowerArm",
+            position = Vector3(cx + 1.5f, baseY + 2.7f, cz),
+            size = Vector3(1f, 0.7f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "RightHand",
+            position = Vector3(cx + 1.5f, baseY + 2.15f, cz),
+            size = Vector3(1f, 0.3f, 1f),
+            color = skinColor,
+            brickColorName = BrickColor.BrightYellow.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LeftUpperLeg",
+            position = Vector3(cx - 0.5f, baseY + 1.6f, cz),
+            size = Vector3(1f, 0.8f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LeftLowerLeg",
+            position = Vector3(cx - 0.5f, baseY + 0.8f, cz),
+            size = Vector3(1f, 0.7f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "LeftFoot",
+            position = Vector3(cx - 0.5f, baseY + 0.2f, cz),
+            size = Vector3(1f, 0.3f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "RightUpperLeg",
+            position = Vector3(cx + 0.5f, baseY + 1.6f, cz),
+            size = Vector3(1f, 0.8f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "RightLowerLeg",
+            position = Vector3(cx + 0.5f, baseY + 0.8f, cz),
+            size = Vector3(1f, 0.7f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+          RobloxInstance(
+            className = "Part",
+            name = "RightFoot",
+            position = Vector3(cx + 0.5f, baseY + 0.2f, cz),
+            size = Vector3(1f, 0.3f, 1f),
+            color = legColor,
+            brickColorName = BrickColor.BrightGreen.name,
+            anchored = true,
+          ),
+        )
+      }
+
+    return RobloxInstance(
+      className = "Model",
+      name = rigName,
+      children = parts,
+      attributes = mapOf("RigType" to rigType.displayName),
+    )
+  }
 }

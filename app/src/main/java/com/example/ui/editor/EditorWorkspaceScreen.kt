@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +60,7 @@ import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBlueBright
 import com.example.ui.theme.StudioBlueDockOverlay
 import com.example.ui.theme.StudioBluePrimary
+import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioPanelBorder
 import com.example.ui.theme.StudioPanelHeader
 import com.example.ui.theme.StudioSurface
@@ -73,10 +76,15 @@ fun EditorWorkspaceScreen(
   viewModel: StudioViewModel,
   onOpenFilePicker: () -> Unit,
   onExportPlacePicker: () -> Unit,
+  onExportSelectionPicker: (String) -> Unit,
+  onImportModelPicker: () -> Unit,
+  onInstallPluginFilePicker: () -> Unit,
 ) {
   BackHandler {
     if (state.isViewportFullscreen) {
       viewModel.toggleViewportFullscreen()
+    } else if (state.isPlaytesting) {
+      viewModel.stopPlaytest()
     } else {
       viewModel.navigateToHomeStartPage()
     }
@@ -100,24 +108,59 @@ fun EditorWorkspaceScreen(
       onOpenHomeStartPage = viewModel::navigateToHomeStartPage,
       onNewPlace = { viewModel.openTemplate(PlaceTemplateType.Baseplate) },
       onOpenFilePicker = onOpenFilePicker,
+      onOpenFromRoblox = { viewModel.setOpenFromRobloxDialogVisible(true) },
       onSavePlace = viewModel::savePlaceToDevice,
       onExportPlace = onExportPlacePicker,
+      onPublishToRoblox = { publishAs -> viewModel.openPublishDialog(publishAs) },
+      onOpenVersionHistory = { viewModel.setVersionHistoryDialogVisible(true) },
+      onExportSelection = {
+        val sel = DataModelTreeOps.findById(state.document.rootServices, state.selectedInstanceId)
+        if (sel == null || sel.isService) {
+          viewModel.showToast("Select a non-service object to export")
+        } else {
+          onExportSelectionPicker("${sel.name}.rbxmx")
+        }
+      },
+      onImportModelToToolbox = onImportModelPicker,
+      onOpenInstallPluginRoblox = { viewModel.setInstallPluginRobloxDialogVisible(true) },
+      onInstallPluginFromFile = onInstallPluginFilePicker,
+      onOpenPluginManager = { viewModel.setPluginManagerDialogVisible(true) },
+      onReloadPlugins = viewModel::reloadPlugins,
+      onRunPlugin = viewModel::runInstalledPlugin,
+      onOpenPlaytestAvatar = { viewModel.setPlaytestAvatarDialogVisible(true) },
       onOpenGameSettings = { viewModel.setGameSettingsModalVisible(true) },
       onOpenSettingsModal = { viewModel.setSettingsModalVisible(true) },
       onOpenAccountModal = { viewModel.setAccountModalVisible(true) },
       onOpenAboutModal = { viewModel.setAboutModalVisible(true) },
-      onInsertPart = { cls, shape -> viewModel.insertObject(cls, "SVC_Workspace", shape) },
+      onInsertPart = { cls, shape -> viewModel.insertObject(cls, null, shape) },
       onInsertObjectModal = { viewModel.openInsertObjectModal(state.selectedInstanceId) },
+      onCut = viewModel::cutSelectedInstance,
       onCopy = viewModel::copySelectedInstance,
       onPaste = viewModel::pasteIntoSelectedOrWorkspace,
       onDuplicate = viewModel::duplicateSelectedInstance,
       onDelete = viewModel::deleteSelectedInstance,
+      onToggleRotateSnap = { enabled ->
+        viewModel.updateSettings { it.copy(gridSnapRotateEnabled = enabled) }
+      },
+      onUpdateRotateSnapDeg = { deg ->
+        viewModel.updateSettings { it.copy(gridSnapRotateDegrees = deg) }
+      },
+      onToggleMoveSnap = { enabled ->
+        viewModel.updateSettings { it.copy(gridSnapMoveEnabled = enabled) }
+      },
+      onUpdateMoveSnapStuds = { studs ->
+        viewModel.updateSettings { it.copy(gridSnapMoveStuds = studs) }
+      },
       onToggleCollisions = {
         viewModel.updateSettings { it.copy(collisionsEnabled = !it.collisionsEnabled) }
       },
       onOpenColorPicker = { viewModel.openColorPicker(state.selectedInstanceId) },
       onApplyMaterial = viewModel::applyMaterialToSelected,
       onOpenSurfacePicker = { viewModel.openSurfacePicker(state.selectedInstanceId) },
+      onCsgOperation = viewModel::applyCsgOperation,
+      onOpenRigBuilder = { viewModel.setRigBuilderDialogVisible(true) },
+      onOpenAnimationEditor = { viewModel.setAnimationEditorDialogVisible(true) },
+      onOpenAccessoryFitting = { viewModel.setAccessoryFittingDialogVisible(true) },
       onTogglePanel = viewModel::togglePanel,
       onHideAllPanels = viewModel::hideAllPanels,
       onResetLayout = viewModel::resetPanelLayout,
@@ -125,18 +168,14 @@ fun EditorWorkspaceScreen(
       onResetCamera = viewModel::resetCamera,
       onOpenFlySpeedModal = { viewModel.setFlySpeedModalVisible(true) },
       onClearOutput = viewModel::clearOutput,
-      onLogPlaytestNotice = {
-        viewModel.logOutput(
-          "Playtest (${state.document.avatarType.displayName}) queued — full R6/R15 runtime arrives in Playtest phase.",
-        )
-        viewModel.showToast("Playtest preview logged in Output")
-      },
+      onFocusCommandBar = viewModel::focusCommandBar,
+      onTogglePlaytest = viewModel::togglePlaytest,
     )
 
-    // Workspace Area with Docked & Floating Panels
     DockWorkspaceArea(
       state = state,
       viewModel = viewModel,
+      onExportSelectionPicker = onExportSelectionPicker,
       modifier = Modifier.weight(1f).fillMaxWidth(),
     )
   }
@@ -169,17 +208,105 @@ fun EditorWorkspaceScreen(
       onDismiss = viewModel::closeSurfacePicker,
     )
   }
+
+  if (state.showOpenFromRobloxDialog) {
+    OpenFromRobloxDialog(
+      activeAccount = state.activeAccount,
+      cloudGames = state.cloudUserGames,
+      localGames = state.localSavedGames,
+      onOpenPlace = viewModel::openCloudOrLocalPlace,
+      onOpenAccountModal = { viewModel.setAccountModalVisible(true) },
+      onDismiss = { viewModel.setOpenFromRobloxDialogVisible(false) },
+    )
+  }
+
+  if (state.showPublishDialog) {
+    PublishToRobloxDialog(
+      initialTitle = state.document.title,
+      publishAsMode = state.publishAsMode,
+      activeAccount = state.activeAccount,
+      onConfirm = viewModel::publishPlaceToRoblox,
+      onDismiss = viewModel::closePublishDialog,
+    )
+  }
+
+  if (state.showVersionHistoryDialog) {
+    VersionHistoryDialog(
+      placeTitle = state.document.title,
+      versions = state.placeVersions,
+      onRestore = viewModel::restorePlaceVersion,
+      onDismiss = { viewModel.setVersionHistoryDialogVisible(false) },
+    )
+  }
+
+  if (state.showInstallPluginRobloxDialog) {
+    InstallPluginRobloxDialog(
+      onInstall = viewModel::installPluginFromRoblox,
+      onDismiss = { viewModel.setInstallPluginRobloxDialogVisible(false) },
+    )
+  }
+
+  if (state.showPluginManagerDialog) {
+    PluginManagerDialog(
+      plugins = state.installedPlugins,
+      onToggleEnabled = viewModel::togglePluginEnabled,
+      onRemove = viewModel::removePlugin,
+      onInstallFromRoblox = { viewModel.setInstallPluginRobloxDialogVisible(true) },
+      onInstallFromFile = onInstallPluginFilePicker,
+      onDismiss = { viewModel.setPluginManagerDialogVisible(false) },
+    )
+  }
+
+  if (state.showRigBuilderDialog) {
+    RigBuilderDialog(
+      onInsertRig = viewModel::insertCharacterRig,
+      onDismiss = { viewModel.setRigBuilderDialogVisible(false) },
+    )
+  }
+
+  if (state.showAnimationEditorDialog) {
+    AnimationEditorDialog(
+      onCreateKeyframeSequence = {
+        viewModel.insertObject("KeyframeSequence", state.selectedInstanceId)
+      },
+      onCreateAnimationInstance = {
+        viewModel.insertObject("Animation", state.selectedInstanceId)
+      },
+      onDismiss = { viewModel.setAnimationEditorDialogVisible(false) },
+    )
+  }
+
+  if (state.showAccessoryFittingDialog) {
+    AccessoryFittingDialog(
+      onInsertAccessory = { viewModel.insertObject("Accessory", state.selectedInstanceId) },
+      onInsertAttachment = { viewModel.insertObject("Attachment", state.selectedInstanceId) },
+      onDismiss = { viewModel.setAccessoryFittingDialogVisible(false) },
+    )
+  }
+
+  state.renameTargetId?.let { renameId ->
+    val targetInst = DataModelTreeOps.findById(state.document.rootServices, renameId)
+    if (targetInst != null) {
+      RenameObjectDialog(
+        currentName = targetInst.name,
+        onConfirm = { newName -> viewModel.renameInstance(renameId, newName) },
+        onDismiss = viewModel::closeRenameDialog,
+      )
+    }
+  }
 }
 
 @Composable
 private fun DockWorkspaceArea(
   state: StudioUiState,
   viewModel: StudioViewModel,
+  onExportSelectionPicker: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
   var workspaceSize by remember { mutableStateOf(IntSize.Zero) }
   var workspaceOrigin by remember { mutableStateOf(Offset.Zero) }
+  var dragPreviewOffset by remember { mutableStateOf<Offset?>(null) }
 
   val topPanels =
     if (state.isViewportFullscreen) emptyList()
@@ -204,54 +331,65 @@ private fun DockWorkspaceArea(
         workspaceOrigin = coords.positionInRoot()
       }
   ) {
-    val sideWidth = (maxWidth * 0.34f).coerceIn(170.dp, 280.dp)
-    val vertHeight = (maxHeight * 0.25f).coerceIn(120.dp, 210.dp)
+    val metrics = state.dockMetrics
+    val leftWidth = metrics.leftWidthDp.dp.coerceIn(140.dp, (maxWidth * 0.45f).coerceAtLeast(150.dp))
+    val rightWidth = metrics.rightWidthDp.dp.coerceIn(140.dp, (maxWidth * 0.45f).coerceAtLeast(150.dp))
+    val topHeight = metrics.topHeightDp.dp.coerceIn(100.dp, (maxHeight * 0.38f).coerceAtLeast(110.dp))
+    val bottomHeight = metrics.bottomHeightDp.dp.coerceIn(100.dp, (maxHeight * 0.42f).coerceAtLeast(110.dp))
 
     Column(modifier = Modifier.fillMaxSize()) {
       if (topPanels.isNotEmpty()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().height(vertHeight),
-          horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-          topPanels.forEach { panel ->
-            DockablePanelCard(
-              panel = panel,
-              state = state,
-              viewModel = viewModel,
-              workspaceOrigin = workspaceOrigin,
-              workspaceSize = workspaceSize,
-              modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-          }
-        }
+        HorizontalPanelStack(
+          panels = topPanels,
+          splitRatio = metrics.topStackRatio,
+          state = state,
+          viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
+          workspaceOrigin = workspaceOrigin,
+          workspaceSize = workspaceSize,
+          onDragPreview = { dragPreviewOffset = it },
+          onSplitRatioDelta = { deltaRatio -> viewModel.adjustStackSplitRatio(DockZone.Top, deltaRatio) },
+          modifier = Modifier.fillMaxWidth().height(topHeight),
+        )
+        PaneSplitDivider(
+          isVertical = false,
+          onDragDeltaPx = { dy ->
+            with(density) { viewModel.adjustDockPaneSize(DockZone.Top, dy.toDp().value) }
+          },
+        )
       }
 
       Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
         if (leftPanels.isNotEmpty()) {
-          Column(
-            modifier = Modifier.width(sideWidth).fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-          ) {
-            leftPanels.forEach { panel ->
-              DockablePanelCard(
-                panel = panel,
-                state = state,
-                viewModel = viewModel,
-                workspaceOrigin = workspaceOrigin,
-                workspaceSize = workspaceSize,
-                modifier = Modifier.fillMaxWidth().weight(1f),
-              )
-            }
-          }
+          VerticalPanelStack(
+            panels = leftPanels,
+            splitRatio = metrics.leftStackRatio,
+            state = state,
+            viewModel = viewModel,
+            onExportSelectionPicker = onExportSelectionPicker,
+            workspaceOrigin = workspaceOrigin,
+            workspaceSize = workspaceSize,
+            onDragPreview = { dragPreviewOffset = it },
+            onSplitRatioDelta = { deltaRatio -> viewModel.adjustStackSplitRatio(DockZone.Left, deltaRatio) },
+            modifier = Modifier.width(leftWidth).fillMaxHeight(),
+          )
+          PaneSplitDivider(
+            isVertical = true,
+            onDragDeltaPx = { dx ->
+              with(density) { viewModel.adjustDockPaneSize(DockZone.Left, dx.toDp().value) }
+            },
+          )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
           Viewport3DCanvas(
             services = state.document.rootServices,
             selectedInstanceId = state.selectedInstanceId,
+            selectedInstanceIds = state.selectedInstanceIds,
             activeTool = state.activeTool,
             camera = state.camera,
             showShadows = state.settings.showShadows,
+            isPlaytesting = state.isPlaytesting,
             onOrbitCamera = viewModel::orbitCamera,
             onZoomCamera = viewModel::zoomCamera,
             onMoveCameraLocal = viewModel::moveCameraLocal,
@@ -261,40 +399,46 @@ private fun DockWorkspaceArea(
         }
 
         if (rightPanels.isNotEmpty()) {
-          Column(
-            modifier = Modifier.width(sideWidth).fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-          ) {
-            rightPanels.forEach { panel ->
-              DockablePanelCard(
-                panel = panel,
-                state = state,
-                viewModel = viewModel,
-                workspaceOrigin = workspaceOrigin,
-                workspaceSize = workspaceSize,
-                modifier = Modifier.fillMaxWidth().weight(1f),
-              )
-            }
-          }
+          PaneSplitDivider(
+            isVertical = true,
+            onDragDeltaPx = { dx ->
+              with(density) { viewModel.adjustDockPaneSize(DockZone.Right, dx.toDp().value) }
+            },
+          )
+          VerticalPanelStack(
+            panels = rightPanels,
+            splitRatio = metrics.rightStackRatio,
+            state = state,
+            viewModel = viewModel,
+            onExportSelectionPicker = onExportSelectionPicker,
+            workspaceOrigin = workspaceOrigin,
+            workspaceSize = workspaceSize,
+            onDragPreview = { dragPreviewOffset = it },
+            onSplitRatioDelta = { deltaRatio -> viewModel.adjustStackSplitRatio(DockZone.Right, deltaRatio) },
+            modifier = Modifier.width(rightWidth).fillMaxHeight(),
+          )
         }
       }
 
       if (bottomPanels.isNotEmpty()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().height(vertHeight),
-          horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-          bottomPanels.forEach { panel ->
-            DockablePanelCard(
-              panel = panel,
-              state = state,
-              viewModel = viewModel,
-              workspaceOrigin = workspaceOrigin,
-              workspaceSize = workspaceSize,
-              modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-          }
-        }
+        PaneSplitDivider(
+          isVertical = false,
+          onDragDeltaPx = { dy ->
+            with(density) { viewModel.adjustDockPaneSize(DockZone.Bottom, dy.toDp().value) }
+          },
+        )
+        HorizontalPanelStack(
+          panels = bottomPanels,
+          splitRatio = metrics.bottomStackRatio,
+          state = state,
+          viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
+          workspaceOrigin = workspaceOrigin,
+          workspaceSize = workspaceSize,
+          onDragPreview = { dragPreviewOffset = it },
+          onSplitRatioDelta = { deltaRatio -> viewModel.adjustStackSplitRatio(DockZone.Bottom, deltaRatio) },
+          modifier = Modifier.fillMaxWidth().height(bottomHeight),
+        )
       }
     }
 
@@ -311,9 +455,11 @@ private fun DockWorkspaceArea(
           panel = panel,
           state = state,
           viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
           workspaceOrigin = workspaceOrigin,
           workspaceSize = workspaceSize,
           isFloating = true,
+          onDragPreview = { dragPreviewOffset = it },
           onResizeDrag = { dxPx, dyPx ->
             with(density) {
               viewModel.resizeFloatingPanel(panel.panelId, dxPx.toDp().value, dyPx.toDp().value)
@@ -324,10 +470,174 @@ private fun DockWorkspaceArea(
       }
     }
 
-    // Blue Dock Drop-Zone Overlay when dragging any panel title bar
+    // Blue Dock Drop-Zone Overlay + Live Drag Preview Pill
     if (state.draggingPanel != null) {
       DockDropZoneOverlay(hoveredZone = state.hoveredDockZone)
+      dragPreviewOffset?.let { pos ->
+        Surface(
+          color = StudioBluePrimary.copy(alpha = 0.88f),
+          shape = RoundedCornerShape(10.dp),
+          shadowElevation = 10.dp,
+          modifier =
+            Modifier
+              .offset { IntOffset((pos.x - 65f).roundToInt(), (pos.y - 20f).roundToInt()) }
+              .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+        ) {
+          Text(
+            text = "${state.draggingPanel.title} -> ${state.hoveredDockZone?.name ?: "Float"}",
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+          )
+        }
+      }
     }
+  }
+}
+
+@Composable
+private fun VerticalPanelStack(
+  panels: List<PanelDockState>,
+  splitRatio: Float,
+  state: StudioUiState,
+  viewModel: StudioViewModel,
+  onExportSelectionPicker: (String) -> Unit,
+  workspaceOrigin: Offset,
+  workspaceSize: IntSize,
+  onDragPreview: (Offset?) -> Unit,
+  onSplitRatioDelta: (Float) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BoxWithConstraints(modifier = modifier) {
+    val totalPx = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(1f) }
+    Column(modifier = Modifier.fillMaxSize()) {
+      if (panels.size == 2) {
+        DockablePanelCard(
+          panel = panels[0],
+          state = state,
+          viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
+          workspaceOrigin = workspaceOrigin,
+          workspaceSize = workspaceSize,
+          onDragPreview = onDragPreview,
+          modifier = Modifier.fillMaxWidth().weight(splitRatio),
+        )
+        PaneSplitDivider(
+          isVertical = false,
+          onDragDeltaPx = { dy -> onSplitRatioDelta(dy / totalPx) },
+        )
+        DockablePanelCard(
+          panel = panels[1],
+          state = state,
+          viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
+          workspaceOrigin = workspaceOrigin,
+          workspaceSize = workspaceSize,
+          onDragPreview = onDragPreview,
+          modifier = Modifier.fillMaxWidth().weight(1f - splitRatio),
+        )
+      } else {
+        panels.forEach { panel ->
+          DockablePanelCard(
+            panel = panel,
+            state = state,
+            viewModel = viewModel,
+            onExportSelectionPicker = onExportSelectionPicker,
+            workspaceOrigin = workspaceOrigin,
+            workspaceSize = workspaceSize,
+            onDragPreview = onDragPreview,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun HorizontalPanelStack(
+  panels: List<PanelDockState>,
+  splitRatio: Float,
+  state: StudioUiState,
+  viewModel: StudioViewModel,
+  onExportSelectionPicker: (String) -> Unit,
+  workspaceOrigin: Offset,
+  workspaceSize: IntSize,
+  onDragPreview: (Offset?) -> Unit,
+  onSplitRatioDelta: (Float) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BoxWithConstraints(modifier = modifier) {
+    val totalPx = with(LocalDensity.current) { maxWidth.toPx().coerceAtLeast(1f) }
+    Row(modifier = Modifier.fillMaxSize()) {
+      if (panels.size == 2) {
+        DockablePanelCard(
+          panel = panels[0],
+          state = state,
+          viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
+          workspaceOrigin = workspaceOrigin,
+          workspaceSize = workspaceSize,
+          onDragPreview = onDragPreview,
+          modifier = Modifier.fillMaxHeight().weight(splitRatio),
+        )
+        PaneSplitDivider(
+          isVertical = true,
+          onDragDeltaPx = { dx -> onSplitRatioDelta(dx / totalPx) },
+        )
+        DockablePanelCard(
+          panel = panels[1],
+          state = state,
+          viewModel = viewModel,
+          onExportSelectionPicker = onExportSelectionPicker,
+          workspaceOrigin = workspaceOrigin,
+          workspaceSize = workspaceSize,
+          onDragPreview = onDragPreview,
+          modifier = Modifier.fillMaxHeight().weight(1f - splitRatio),
+        )
+      } else {
+        panels.forEach { panel ->
+          DockablePanelCard(
+            panel = panel,
+            state = state,
+            viewModel = viewModel,
+            onExportSelectionPicker = onExportSelectionPicker,
+            workspaceOrigin = workspaceOrigin,
+            workspaceSize = workspaceSize,
+            onDragPreview = onDragPreview,
+            modifier = Modifier.fillMaxHeight().weight(1f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PaneSplitDivider(
+  isVertical: Boolean,
+  onDragDeltaPx: (Float) -> Unit,
+) {
+  Box(
+    modifier =
+      (if (isVertical) Modifier.width(6.dp).fillMaxHeight()
+      else Modifier.height(6.dp).fillMaxWidth())
+        .background(StudioDivider)
+        .pointerInput(isVertical) {
+          detectDragGestures { change, dragAmount ->
+            change.consume()
+            onDragDeltaPx(if (isVertical) dragAmount.x else dragAmount.y)
+          }
+        },
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(
+      modifier =
+        (if (isVertical) Modifier.width(2.dp).height(26.dp)
+        else Modifier.height(2.dp).width(26.dp))
+          .clip(RoundedCornerShape(1.dp))
+          .background(StudioPanelBorder)
+    )
   }
 }
 
@@ -336,8 +646,10 @@ private fun DockablePanelCard(
   panel: PanelDockState,
   state: StudioUiState,
   viewModel: StudioViewModel,
+  onExportSelectionPicker: (String) -> Unit,
   workspaceOrigin: Offset,
   workspaceSize: IntSize,
+  onDragPreview: (Offset?) -> Unit,
   modifier: Modifier = Modifier,
   isFloating: Boolean = false,
   onResizeDrag: ((Float, Float) -> Unit)? = null,
@@ -358,7 +670,7 @@ private fun DockablePanelCard(
   ) {
     Box(modifier = Modifier.fillMaxSize()) {
       Column(modifier = Modifier.fillMaxSize()) {
-        // Draggable Title Bar
+        // Draggable Title Bar with Dock/Float & Close controls
         Row(
           modifier =
             Modifier
@@ -372,6 +684,7 @@ private fun DockablePanelCard(
                     dragAccumX = 0f
                     dragAccumY = 0f
                     viewModel.startDraggingPanel(panel.panelId)
+                    onDragPreview(titleBarRootPos + startOffset - workspaceOrigin)
                   },
                   onDrag = { change, dragAmount ->
                     change.consume()
@@ -382,6 +695,7 @@ private fun DockablePanelCard(
                     }
                     val rootPt =
                       titleBarRootPos + pointerLocal + Offset(dragAccumX, dragAccumY) - workspaceOrigin
+                    onDragPreview(rootPt)
                     val zone = hitTestDockZone(rootPt, workspaceSize)
                     viewModel.updateHoveredDockZone(zone)
                   },
@@ -389,6 +703,7 @@ private fun DockablePanelCard(
                     val rootPt =
                       titleBarRootPos + pointerLocal + Offset(dragAccumX, dragAccumY) - workspaceOrigin
                     val zone = hitTestDockZone(rootPt, workspaceSize) ?: DockZone.Floating
+                    onDragPreview(null)
                     viewModel.completePanelDrop(
                       panelId = panel.panelId,
                       zone = zone,
@@ -397,6 +712,7 @@ private fun DockablePanelCard(
                     )
                   },
                   onDragCancel = {
+                    onDragPreview(null)
                     viewModel.completePanelDrop(panel.panelId, panel.zone, panel.floatX, panel.floatY)
                   },
                 )
@@ -418,6 +734,18 @@ private fun DockablePanelCard(
             modifier = Modifier.weight(1f),
           )
           IconButton(
+            onClick = { viewModel.togglePanelFloatDock(panel.panelId) },
+            modifier = Modifier.size(22.dp).testTag("dock_float_${panel.panelId.name.lowercase()}"),
+          ) {
+            Icon(
+              imageVector = if (isFloating) Icons.Default.ViewSidebar else Icons.Default.PictureInPictureAlt,
+              contentDescription = if (isFloating) "Dock ${panel.panelId.title}" else "Float ${panel.panelId.title}",
+              tint = StudioTextSecondary,
+              modifier = Modifier.size(13.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(2.dp))
+          IconButton(
             onClick = { viewModel.togglePanel(panel.panelId) },
             modifier = Modifier.size(22.dp).testTag("close_panel_${panel.panelId.name.lowercase()}"),
           ) {
@@ -436,34 +764,76 @@ private fun DockablePanelCard(
             StudioPanelId.Explorer ->
               ExplorerPanelContent(
                 services = state.document.rootServices,
-                selectedId = state.selectedInstanceId,
+                selectedIds = state.selectedInstanceIds,
+                isMultiSelectMode = state.isMultiSelectMode,
+                hasClipboard = state.clipboardInstances.isNotEmpty(),
                 expandedIds = state.expandedNodeIds,
                 searchQuery = state.explorerSearchQuery,
                 onSearchChange = viewModel::updateExplorerSearch,
+                onToggleMultiSelectMode = viewModel::toggleMultiSelectMode,
                 onSelect = viewModel::selectInstance,
                 onToggleExpand = viewModel::toggleExpandNode,
                 onInsertInto = { id -> viewModel.openInsertObjectModal(id) },
-                onExpandAll = viewModel::expandAllNodes,
+                onSelectChildren = viewModel::selectChildren,
+                onExpandSubtree = { id ->
+                  if (id == "ALL") viewModel.expandAllNodes() else viewModel.expandAllNodes(id)
+                },
+                onCollapseAll = viewModel::collapseAllNodes,
+                onCut = { id ->
+                  if (id !in state.selectedInstanceIds) viewModel.selectInstances(listOf(id))
+                  viewModel.cutSelectedInstance()
+                },
+                onCopy = { id ->
+                  if (id !in state.selectedInstanceIds) viewModel.selectInstances(listOf(id))
+                  viewModel.copySelectedInstance()
+                },
+                onPasteInto = { id -> viewModel.pasteIntoSelectedOrWorkspace(id) },
                 onDuplicate = { id ->
-                  viewModel.selectInstance(id)
+                  if (id !in state.selectedInstanceIds) viewModel.selectInstances(listOf(id))
                   viewModel.duplicateSelectedInstance()
                 },
                 onDelete = { id ->
-                  viewModel.selectInstance(id)
+                  if (id !in state.selectedInstanceIds) viewModel.selectInstances(listOf(id))
                   viewModel.deleteSelectedInstance()
                 },
+                onRename = viewModel::openRenameDialog,
                 onGroupModel = { id ->
-                  viewModel.selectInstance(id)
+                  if (id !in state.selectedInstanceIds) viewModel.selectInstances(listOf(id))
                   viewModel.groupSelectedIntoModel()
                 },
+                onUngroup = { id ->
+                  viewModel.selectInstances(listOf(id))
+                  viewModel.ungroupSelectedContainer()
+                },
                 onZoomTo = viewModel::zoomToInstance,
+                onExportSelection = { id ->
+                  val target = DataModelTreeOps.findById(state.document.rootServices, id)
+                  if (target == null || target.isService) {
+                    viewModel.showToast("Select a non-service object to export")
+                  } else {
+                    viewModel.selectInstances(listOf(id))
+                    onExportSelectionPicker("${target.name}.rbxmx")
+                  }
+                },
               )
 
             StudioPanelId.Properties -> {
-              val selected =
-                DataModelTreeOps.findById(state.document.rootServices, state.selectedInstanceId)
+              val activeIds =
+                state.selectedInstanceIds.ifEmpty { listOfNotNull(state.selectedInstanceId).toSet() }
+              val selectedList =
+                activeIds.mapNotNull { DataModelTreeOps.findById(state.document.rootServices, it) }
+              val primary = selectedList.firstOrNull()
+              val parentName =
+                primary?.let { inst ->
+                  DataModelTreeOps.findParentId(state.document.rootServices, inst.id)?.let { pid ->
+                    DataModelTreeOps.findById(state.document.rootServices, pid)?.name
+                  }
+                } ?: "Workspace"
               PropertiesPanelContent(
-                selected = selected,
+                selectedInstances = selectedList,
+                parentName = parentName,
+                searchQuery = state.propertiesSearchQuery,
+                onSearchChange = viewModel::updatePropertiesSearch,
                 onUpdateSelected = viewModel::updateSelectedInstance,
                 onOpenColorPicker = viewModel::openColorPicker,
                 onOpenSurfacePicker = viewModel::openSurfacePicker,
@@ -473,13 +843,16 @@ private fun DockablePanelCard(
             StudioPanelId.Output ->
               OutputPanelContent(
                 logs = state.outputLogs,
+                focusCommandBarTick = state.commandBarFocusTick,
                 onClear = viewModel::clearOutput,
                 onRunCommand = viewModel::runLuaCommand,
               )
 
             StudioPanelId.Toolbox ->
               ToolboxPanelContent(
+                importedModels = state.toolboxUserModels,
                 onInsertPart = { cls, shape -> viewModel.insertObject(cls, "SVC_Workspace", shape) },
+                onInsertCustomModel = viewModel::insertToolboxModel,
               )
           }
         }

@@ -22,21 +22,32 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CenterFocusWeak
+import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -44,6 +55,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
@@ -55,6 +67,8 @@ import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -76,20 +90,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.DockZone
+import com.example.data.InstalledPlugin
 import com.example.data.StudioPanelId
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.engine.BrickColor
 import com.example.engine.Color3
 import com.example.engine.EditorTool
-import com.example.engine.GameAvatarType
 import com.example.engine.NormalId
 import com.example.engine.PartType
+import com.example.engine.PlaceTemplates
 import com.example.engine.RobloxMaterial
 import com.example.engine.StudioRibbonTab
 import com.example.engine.SurfaceType
+import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBlueBright
 import com.example.ui.theme.StudioBluePrimary
@@ -97,8 +119,10 @@ import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioPanelBorder
 import com.example.ui.theme.StudioPanelHeader
 import com.example.ui.theme.StudioPlayGreen
+import com.example.ui.theme.StudioStopRed
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceVariant
+import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 import com.example.viewmodel.StudioUiState
@@ -114,22 +138,42 @@ fun StudioRibbonBar(
   onOpenHomeStartPage: () -> Unit,
   onNewPlace: () -> Unit,
   onOpenFilePicker: () -> Unit,
+  onOpenFromRoblox: () -> Unit,
   onSavePlace: () -> Unit,
   onExportPlace: () -> Unit,
+  onPublishToRoblox: (Boolean) -> Unit,
+  onOpenVersionHistory: () -> Unit,
+  onExportSelection: () -> Unit,
+  onImportModelToToolbox: () -> Unit,
+  onOpenInstallPluginRoblox: () -> Unit,
+  onInstallPluginFromFile: () -> Unit,
+  onOpenPluginManager: () -> Unit,
+  onReloadPlugins: () -> Unit,
+  onRunPlugin: (InstalledPlugin) -> Unit,
+  onOpenPlaytestAvatar: () -> Unit,
   onOpenGameSettings: () -> Unit,
   onOpenSettingsModal: () -> Unit,
   onOpenAccountModal: () -> Unit,
   onOpenAboutModal: () -> Unit,
   onInsertPart: (String, PartType?) -> Unit,
   onInsertObjectModal: () -> Unit,
+  onCut: () -> Unit,
   onCopy: () -> Unit,
   onPaste: () -> Unit,
   onDuplicate: () -> Unit,
   onDelete: () -> Unit,
+  onToggleRotateSnap: (Boolean) -> Unit,
+  onUpdateRotateSnapDeg: (Float) -> Unit,
+  onToggleMoveSnap: (Boolean) -> Unit,
+  onUpdateMoveSnapStuds: (Float) -> Unit,
   onToggleCollisions: () -> Unit,
   onOpenColorPicker: () -> Unit,
   onApplyMaterial: (RobloxMaterial) -> Unit,
   onOpenSurfacePicker: () -> Unit,
+  onCsgOperation: (String) -> Unit,
+  onOpenRigBuilder: () -> Unit,
+  onOpenAnimationEditor: () -> Unit,
+  onOpenAccessoryFitting: () -> Unit,
   onTogglePanel: (StudioPanelId) -> Unit,
   onHideAllPanels: () -> Unit,
   onResetLayout: () -> Unit,
@@ -137,7 +181,8 @@ fun StudioRibbonBar(
   onResetCamera: () -> Unit,
   onOpenFlySpeedModal: () -> Unit,
   onClearOutput: () -> Unit,
-  onLogPlaytestNotice: () -> Unit,
+  onFocusCommandBar: () -> Unit,
+  onTogglePlaytest: (Boolean) -> Unit,
 ) {
   var showFileMenu by remember { mutableStateOf(false) }
   var showMaterialMenu by remember { mutableStateOf(false) }
@@ -176,7 +221,11 @@ fun StudioRibbonBar(
             }
 
             if (tab == StudioRibbonTab.File) {
-              DropdownMenu(expanded = showFileMenu, onDismissRequest = { showFileMenu = false }) {
+              DropdownMenu(
+                expanded = showFileMenu,
+                onDismissRequest = { showFileMenu = false },
+                modifier = Modifier.height(420.dp),
+              ) {
                 DropdownMenuItem(
                   text = { Text("Home (Start Page)") },
                   onClick = {
@@ -192,27 +241,92 @@ fun StudioRibbonBar(
                   },
                 )
                 DropdownMenuItem(
-                  text = { Text("Open File... (.rbxl / .rbxlx)") },
+                  text = { Text("Open File... (.rbxl / .rbxm)") },
                   onClick = {
                     showFileMenu = false
                     onOpenFilePicker()
                   },
                 )
                 DropdownMenuItem(
-                  text = { Text("Save to This Device (.rbxlx)") },
+                  text = { Text("Open from Roblox (My Games)...") },
+                  onClick = {
+                    showFileMenu = false
+                    onOpenFromRoblox()
+                  },
+                )
+                HorizontalDivider()
+                DropdownMenuItem(
+                  text = { Text("Save / Save to Roblox") },
                   onClick = {
                     showFileMenu = false
                     onSavePlace()
                   },
                 )
                 DropdownMenuItem(
-                  text = { Text("Save a Copy / Export (.rbxlx)...") },
+                  text = { Text("Save As... / Save a Copy to This Device...") },
                   onClick = {
                     showFileMenu = false
                     onExportPlace()
                   },
                 )
+                DropdownMenuItem(
+                  text = { Text("Publish to Roblox...") },
+                  onClick = {
+                    showFileMenu = false
+                    onPublishToRoblox(false)
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Publish to Roblox As...") },
+                  onClick = {
+                    showFileMenu = false
+                    onPublishToRoblox(true)
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Download / Version History...") },
+                  onClick = {
+                    showFileMenu = false
+                    onOpenVersionHistory()
+                  },
+                )
                 HorizontalDivider()
+                DropdownMenuItem(
+                  text = { Text("Export Selection (.rbxm)...") },
+                  onClick = {
+                    showFileMenu = false
+                    onExportSelection()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Import Model into Toolbox...") },
+                  onClick = {
+                    showFileMenu = false
+                    onImportModelToToolbox()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Install Plugin from Roblox (ID or link)...") },
+                  onClick = {
+                    showFileMenu = false
+                    onOpenInstallPluginRoblox()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Install Plugin from File...") },
+                  onClick = {
+                    showFileMenu = false
+                    onInstallPluginFromFile()
+                  },
+                )
+                HorizontalDivider()
+                DropdownMenuItem(
+                  text = { Text("Playtest Avatar...") },
+                  onClick = {
+                    showFileMenu = false
+                    onOpenPlaytestAvatar()
+                  },
+                )
                 DropdownMenuItem(
                   text = { Text("Game Settings (Avatar: ${state.document.avatarType.displayName})...") },
                   onClick = {
@@ -247,23 +361,38 @@ fun StudioRibbonBar(
         }
       }
 
-      IconButton(onClick = onUndo, enabled = state.canUndo, modifier = Modifier.size(34.dp).testTag("ribbon_undo")) {
+      IconButton(
+        onClick = onUndo,
+        enabled = state.canUndo && !state.isPlaytesting,
+        modifier = Modifier.size(34.dp).testTag("ribbon_undo"),
+      ) {
         Icon(
           Icons.AutoMirrored.Filled.Undo,
           contentDescription = "Undo",
-          tint = if (state.canUndo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.35f),
+          tint =
+            if (state.canUndo && !state.isPlaytesting) StudioTextPrimary
+            else StudioTextSecondary.copy(alpha = 0.35f),
           modifier = Modifier.size(18.dp),
         )
       }
-      IconButton(onClick = onRedo, enabled = state.canRedo, modifier = Modifier.size(34.dp).testTag("ribbon_redo")) {
+      IconButton(
+        onClick = onRedo,
+        enabled = state.canRedo && !state.isPlaytesting,
+        modifier = Modifier.size(34.dp).testTag("ribbon_redo"),
+      ) {
         Icon(
           Icons.AutoMirrored.Filled.Redo,
           contentDescription = "Redo",
-          tint = if (state.canRedo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.35f),
+          tint =
+            if (state.canRedo && !state.isPlaytesting) StudioTextPrimary
+            else StudioTextSecondary.copy(alpha = 0.35f),
           modifier = Modifier.size(18.dp),
         )
       }
-      IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(34.dp).testTag("ribbon_fullscreen")) {
+      IconButton(
+        onClick = onToggleFullscreen,
+        modifier = Modifier.size(34.dp).testTag("ribbon_fullscreen"),
+      ) {
         Icon(
           if (state.isViewportFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
           contentDescription = "Toggle Fullscreen",
@@ -273,8 +402,8 @@ fun StudioRibbonBar(
       }
       Spacer(modifier = Modifier.width(2.dp))
       Surface(
-        onClick = onLogPlaytestNotice,
-        color = StudioPlayGreen,
+        onClick = { onTogglePlaytest(false) },
+        color = if (state.isPlaytesting) StudioStopRed else StudioPlayGreen,
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier.testTag("ribbon_play"),
       ) {
@@ -282,9 +411,18 @@ fun StudioRibbonBar(
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(16.dp))
+          Icon(
+            if (state.isPlaytesting) Icons.Default.Stop else Icons.Default.PlayArrow,
+            contentDescription = if (state.isPlaytesting) "Stop" else "Play",
+            tint = Color.White,
+            modifier = Modifier.size(16.dp),
+          )
           Spacer(modifier = Modifier.width(2.dp))
-          Text("Play", style = MaterialTheme.typography.labelLarge, color = Color.White)
+          Text(
+            if (state.isPlaytesting) "Stop" else "Play",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+          )
         }
       }
     }
@@ -303,6 +441,11 @@ fun StudioRibbonBar(
       ) {
         when (state.activeRibbonTab) {
           StudioRibbonTab.Home, StudioRibbonTab.File -> {
+            RibbonToolButton("Paste", Icons.Default.ContentPaste) { onPaste() }
+            RibbonToolButton("Cut", Icons.Default.ContentCut) { onCut() }
+            RibbonToolButton("Copy", Icons.Default.ContentCopy) { onCopy() }
+            RibbonToolButton("Duplicate", Icons.Default.AddBox) { onDuplicate() }
+            RibbonToolButton("Delete", Icons.Default.Delete) { onDelete() }
             RibbonToolButton("Select", Icons.Default.TouchApp, state.activeTool == EditorTool.Select) {
               onSelectTool(EditorTool.Select)
             }
@@ -315,10 +458,22 @@ fun StudioRibbonBar(
             RibbonToolButton("Rotate", Icons.Default.RotateRight, state.activeTool == EditorTool.Rotate) {
               onSelectTool(EditorTool.Rotate)
             }
-            RibbonToolButton("Copy", Icons.Default.ContentCopy) { onCopy() }
-            RibbonToolButton("Paste", Icons.Default.ContentPaste) { onPaste() }
-            RibbonToolButton("Duplicate", Icons.Default.AddBox) { onDuplicate() }
-            RibbonToolButton("Delete", Icons.Default.Delete) { onDelete() }
+            RibbonSnapControl(
+              label = "Rotate",
+              unitSuffix = "°",
+              checked = state.settings.gridSnapRotateEnabled,
+              value = state.settings.gridSnapRotateDegrees,
+              onToggle = onToggleRotateSnap,
+              onCommitValue = onUpdateRotateSnapDeg,
+            )
+            RibbonSnapControl(
+              label = "Move",
+              unitSuffix = "s",
+              checked = state.settings.gridSnapMoveEnabled,
+              value = state.settings.gridSnapMoveStuds,
+              onToggle = onToggleMoveSnap,
+              onCommitValue = onUpdateMoveSnapStuds,
+            )
             RibbonToolButton("Collisions", Icons.Default.GridOn, state.settings.collisionsEnabled) {
               onToggleCollisions()
             }
@@ -332,7 +487,7 @@ fun StudioRibbonBar(
             RibbonToolButton("Block", Icons.Default.ViewInAr) { onInsertPart("Part", PartType.Block) }
             RibbonToolButton("Sphere", Icons.Default.CenterFocusWeak) { onInsertPart("Part", PartType.Ball) }
             RibbonToolButton("Cylinder", Icons.Default.Widgets) { onInsertPart("Part", PartType.Cylinder) }
-            RibbonToolButton("Wedge", Icons.Default.AddBox) { onInsertPart("WedgePart", PartType.Wedge) }
+            RibbonToolButton("Wedge Parts", Icons.Default.AddBox) { onInsertPart("WedgePart", PartType.Wedge) }
             RibbonToolButton("Corner", Icons.Default.AddBox) { onInsertPart("CornerWedgePart", PartType.CornerWedge) }
             RibbonToolButton("Truss", Icons.Default.GridOn) { onInsertPart("TrussPart", null) }
             RibbonToolButton("Spawn", Icons.Default.Apps) { onInsertPart("SpawnLocation", null) }
@@ -352,12 +507,23 @@ fun StudioRibbonBar(
               }
             }
             RibbonToolButton("Surface", Icons.Default.GridOn) { onOpenSurfacePicker() }
+            RibbonToolButton("Union", Icons.Default.MergeType) { onCsgOperation("Union") }
+            RibbonToolButton("Intersect", Icons.Default.Layers) { onCsgOperation("Intersect") }
+            RibbonToolButton("Negate", Icons.Default.VisibilityOff) { onCsgOperation("Negate") }
+            RibbonToolButton("Separate", Icons.Default.OpenWith) { onCsgOperation("Separate") }
+            RibbonToolButton("Weld", Icons.Default.Link) { onInsertPart("WeldConstraint", null) }
+            RibbonToolButton("No Collision", Icons.Default.LinkOff) { onInsertPart("NoCollisionConstraint", null) }
+            RibbonToolButton("Attachment", Icons.Default.AddBox) { onInsertPart("Attachment", null) }
+            RibbonToolButton("Particle", Icons.Default.AutoAwesome) { onInsertPart("ParticleEmitter", null) }
           }
 
           StudioRibbonTab.Avatar -> {
+            RibbonToolButton("Rig Builder", Icons.Default.AccessibilityNew) { onOpenRigBuilder() }
             RibbonToolButton("R6 / R15 (${state.document.avatarType.displayName})", Icons.Default.Settings) {
               onOpenGameSettings()
             }
+            RibbonToolButton("Animation Editor", Icons.Default.Animation) { onOpenAnimationEditor() }
+            RibbonToolButton("Accessory Fitting", Icons.Default.Checkroom) { onOpenAccessoryFitting() }
             RibbonToolButton("Spawn", Icons.Default.Apps) { onInsertPart("SpawnLocation", null) }
             RibbonToolButton("Account", Icons.Default.Widgets) { onOpenAccountModal() }
           }
@@ -383,10 +549,17 @@ fun StudioRibbonBar(
           }
 
           StudioRibbonTab.Test -> {
-            RibbonToolButton("Play", Icons.Default.PlayArrow, true) { onLogPlaytestNotice() }
-            RibbonToolButton("Avatar", Icons.Default.Settings) { onOpenGameSettings() }
+            RibbonToolButton(
+              label = if (state.isPlaytesting) "Stop" else "Play",
+              icon = if (state.isPlaytesting) Icons.Default.Stop else Icons.Default.PlayArrow,
+              active = state.isPlaytesting,
+            ) { onTogglePlaytest(false) }
+            RibbonToolButton("Play Here", Icons.Default.CenterFocusWeak, state.isPlaytesting) {
+              if (!state.isPlaytesting) onTogglePlaytest(true) else onTogglePlaytest(false)
+            }
+            RibbonToolButton("Avatar", Icons.Default.AccessibilityNew) { onOpenPlaytestAvatar() }
             RibbonToolButton("Clear Output", Icons.Default.Delete) { onClearOutput() }
-            RibbonToolButton("Output", Icons.Default.Terminal) { onTogglePanel(StudioPanelId.Output) }
+            RibbonToolButton("Command", Icons.Default.Terminal) { onFocusCommandBar() }
           }
 
           StudioRibbonTab.View -> {
@@ -431,11 +604,82 @@ fun StudioRibbonBar(
           }
 
           StudioRibbonTab.Plugins -> {
-            RibbonToolButton("Objects", Icons.Default.Widgets) { onInsertObjectModal() }
-            RibbonToolButton("Toolbox", Icons.Default.Apps) { onTogglePanel(StudioPanelId.Toolbox) }
+            RibbonToolButton("Manage", Icons.Default.Settings) { onOpenPluginManager() }
+            RibbonToolButton("From Roblox", Icons.Default.Extension) { onOpenInstallPluginRoblox() }
+            RibbonToolButton("From File", Icons.Default.AddBox) { onInstallPluginFromFile() }
+            RibbonToolButton(
+              "Store",
+              Icons.Default.Widgets,
+              state.panelStates[StudioPanelId.Toolbox]?.zone != DockZone.Hidden,
+            ) { onTogglePanel(StudioPanelId.Toolbox) }
+            RibbonToolButton("Reload", Icons.Default.Refresh) { onReloadPlugins() }
+            state.installedPlugins.filter { it.enabled }.forEach { plugin ->
+              RibbonToolButton(plugin.ribbonLabel, Icons.Default.Extension, plugin.actionCount > 0) {
+                onRunPlugin(plugin)
+              }
+            }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun RibbonSnapControl(
+  label: String,
+  unitSuffix: String,
+  checked: Boolean,
+  value: Float,
+  onToggle: (Boolean) -> Unit,
+  onCommitValue: (Float) -> Unit,
+) {
+  val formatted =
+    if (value % 1f == 0f) value.toInt().toString() else value.toString()
+  var text by remember(formatted) { mutableStateOf(formatted) }
+
+  Surface(
+    color = StudioSurfaceVariant,
+    shape = RoundedCornerShape(7.dp),
+    modifier = Modifier.border(1.dp, StudioPanelBorder, RoundedCornerShape(7.dp)),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Checkbox(
+        checked = checked,
+        onCheckedChange = onToggle,
+        colors = CheckboxDefaults.colors(checkedColor = StudioBluePrimary),
+        modifier = Modifier.size(20.dp).testTag("snap_check_${label.lowercase()}"),
+      )
+      Spacer(modifier = Modifier.width(3.dp))
+      Text(label, style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+      Spacer(modifier = Modifier.width(4.dp))
+      BasicTextField(
+        value = text,
+        onValueChange = { raw ->
+          text = raw
+          raw.toFloatOrNull()?.takeIf { it > 0f }?.let(onCommitValue)
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        textStyle = TextStyle(
+          color = StudioTextPrimary,
+          fontSize = 11.sp,
+          fontFamily = JetBrainsMono,
+          textAlign = TextAlign.Center,
+        ),
+        cursorBrush = SolidColor(StudioBluePrimary),
+        modifier =
+          Modifier
+            .width(34.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(StudioBackground)
+            .padding(horizontal = 3.dp, vertical = 2.dp)
+            .testTag("snap_input_${label.lowercase()}"),
+      )
+      Text(unitSuffix, style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
     }
   }
 }
@@ -480,6 +724,21 @@ private fun RibbonToolButton(
   }
 }
 
+private fun parseHexOrRgbColor(raw: String): Color3? {
+  Color3.fromHex(raw)?.let { return it }
+  val nums =
+    raw
+      .trim()
+      .removePrefix("[")
+      .removeSuffix("]")
+      .split(",", " ")
+      .mapNotNull { it.trim().toIntOrNull() }
+  if (nums.size == 3 && nums.all { it in 0..255 }) {
+    return Color3.fromRgb(nums[0], nums[1], nums[2])
+  }
+  return null
+}
+
 @Composable
 fun ColorPickerDialog(
   initialColor: Color3,
@@ -489,68 +748,104 @@ fun ColorPickerDialog(
   var r by remember(initialColor) { mutableFloatStateOf(initialColor.r) }
   var g by remember(initialColor) { mutableFloatStateOf(initialColor.g) }
   var b by remember(initialColor) { mutableFloatStateOf(initialColor.b) }
-  var hexText by remember(initialColor) { mutableStateOf(initialColor.toHex()) }
+  var codeText by remember(initialColor) { mutableStateOf(initialColor.toHex()) }
   val current = Color3(r, g, b)
   val nearest = BrickColor.nearest(current)
+  val rgb = current.toRgbTriple()
 
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = StudioSurface,
-    title = { Text("Color & BrickColor Palette", color = StudioTextPrimary) },
+    title = { Text("Color & BrickColor Picker", color = StudioTextPrimary) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           Box(
             modifier =
               Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(current.toComposeColor())
-                .border(1.dp, StudioPanelBorder, RoundedCornerShape(8.dp))
+                .border(1.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp))
           )
-          Column(modifier = Modifier.weight(1f)) {
-            Text(nearest.name, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              text = "BrickColor #${nearest.id} • ${nearest.name}",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioBlueBright,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
             OutlinedTextField(
-              value = hexText,
+              value = codeText,
               onValueChange = { txt ->
-                hexText = txt
-                Color3.fromHex(txt)?.let {
+                codeText = txt
+                parseHexOrRgbColor(txt)?.let {
                   r = it.r
                   g = it.g
                   b = it.b
                 }
               },
               singleLine = true,
-              label = { Text("Hex") },
-              modifier = Modifier.fillMaxWidth(),
+              label = { Text("Hex or R, G, B") },
+              placeholder = { Text("#489748 or 91, 93, 105") },
+              modifier = Modifier.fillMaxWidth().testTag("color_picker_input"),
             )
           }
         }
-        Text("R: ${(r * 255).toInt()}  G: ${(g * 255).toInt()}  B: ${(b * 255).toInt()}", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-        Slider(value = r, onValueChange = { r = it; hexText = Color3(r, g, b).toHex() })
-        Slider(value = g, onValueChange = { g = it; hexText = Color3(r, g, b).toHex() })
-        Slider(value = b, onValueChange = { b = it; hexText = Color3(r, g, b).toHex() })
 
-        Text("BrickColor palette", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+        Text(
+          text = "R: ${rgb.first}   G: ${rgb.second}   B: ${rgb.third}   (${current.toHex()})",
+          style = MaterialTheme.typography.bodySmall,
+          color = StudioTextSecondary,
+        )
+        Slider(
+          value = r,
+          onValueChange = {
+            r = it
+            codeText = Color3(r, g, b).toHex()
+          },
+        )
+        Slider(
+          value = g,
+          onValueChange = {
+            g = it
+            codeText = Color3(r, g, b).toHex()
+          },
+        )
+        Slider(
+          value = b,
+          onValueChange = {
+            b = it
+            codeText = Color3(r, g, b).toHex()
+          },
+        )
+
+        Text("BrickColor palette (64)", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
         LazyVerticalGrid(
           columns = GridCells.Fixed(8),
-          modifier = Modifier.height(160.dp),
+          modifier = Modifier.height(168.dp),
           horizontalArrangement = Arrangement.spacedBy(4.dp),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           items(BrickColor.palette64, key = { it.id }) { bc ->
+            val selectedSwatch = nearest.id == bc.id
             Box(
               modifier =
                 Modifier
                   .size(26.dp)
                   .clip(RoundedCornerShape(4.dp))
                   .background(bc.color3.toComposeColor())
-                  .border(1.dp, Color(0x50FFFFFF), RoundedCornerShape(4.dp))
+                  .border(
+                    width = if (selectedSwatch) 2.dp else 1.dp,
+                    color = if (selectedSwatch) Color.White else Color(0x50FFFFFF),
+                    shape = RoundedCornerShape(4.dp),
+                  )
                   .clickable {
                     r = bc.color3.r
                     g = bc.color3.g
                     b = bc.color3.b
-                    hexText = bc.color3.toHex()
+                    codeText = bc.color3.toHex()
                   }
             )
           }
@@ -561,6 +856,7 @@ fun ColorPickerDialog(
       Button(
         onClick = { onConfirm(current, nearest.name) },
         colors = ButtonDefaults.buttonColors(containerColor = StudioBluePrimary),
+        modifier = Modifier.testTag("color_picker_set"),
       ) {
         Text("SET")
       }
@@ -577,42 +873,23 @@ fun InsertObjectDialog(
   onDismiss: () -> Unit,
 ) {
   var query by remember { mutableStateOf("") }
-  val classes =
+  var selectedCategory by remember { mutableStateOf("All") }
+  val categories =
     remember {
-      listOf(
-        "Part",
-        "WedgePart",
-        "CornerWedgePart",
-        "TrussPart",
-        "SpawnLocation",
-        "Model",
-        "Folder",
-        "Script",
-        "LocalScript",
-        "ModuleScript",
-        "ScreenGui",
-        "Frame",
-        "ScrollingFrame",
-        "CanvasGroup",
-        "TextLabel",
-        "TextButton",
-        "TextBox",
-        "ImageLabel",
-        "ImageButton",
-        "UICorner",
-        "UIStroke",
-        "UIGradient",
-        "UIPadding",
-        "Texture",
-        "Decal",
-        "Attachment",
-        "ParticleEmitter",
-        "WeldConstraint",
-        "NoCollisionConstraint",
-        "Team",
-      )
+      listOf("All") + PlaceTemplates.insertableClassCatalog.map { it.category }.distinct()
     }
-  val filtered = remember(query) { if (query.isBlank()) classes else classes.filter { it.contains(query, true) } }
+  val filtered =
+    remember(query, selectedCategory) {
+      PlaceTemplates.insertableClassCatalog.filter { meta ->
+        val catOk = selectedCategory == "All" || meta.category == selectedCategory
+        val queryOk =
+          query.isBlank() ||
+            meta.className.contains(query, true) ||
+            meta.category.contains(query, true) ||
+            meta.summary.contains(query, true)
+        catOk && queryOk
+      }
+    }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -627,20 +904,66 @@ fun InsertObjectDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("insert_object_search"),
         )
-        LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          items(filtered) { cls ->
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          categories.forEach { cat ->
+            val active = cat == selectedCategory
             Surface(
-              onClick = { onSelectClass(cls) },
-              color = StudioSurfaceVariant,
-              shape = RoundedCornerShape(6.dp),
-              modifier = Modifier.fillMaxWidth(),
+              onClick = { selectedCategory = cat },
+              color = if (active) StudioBluePrimary else StudioSurfaceVariant,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.border(0.5.dp, if (active) StudioBlueBright else StudioPanelBorder, RoundedCornerShape(14.dp)),
             ) {
               Text(
-                text = cls,
-                style = MaterialTheme.typography.bodyMedium,
-                color = StudioTextPrimary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                text = cat,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) Color.White else StudioTextSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
               )
+            }
+          }
+        }
+        LazyColumn(modifier = Modifier.height(270.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          items(filtered, key = { it.className }) { meta ->
+            val (icon, tint) = classIconAndTint(meta.className)
+            Surface(
+              onClick = { onSelectClass(meta.className) },
+              color = StudioSurfaceVariant,
+              shape = RoundedCornerShape(7.dp),
+              modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioDivider, RoundedCornerShape(7.dp)),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(icon, contentDescription = meta.className, tint = tint, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(meta.className, style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary)
+                    Surface(
+                      color = StudioBackground,
+                      shape = RoundedCornerShape(4.dp),
+                    ) {
+                      Text(
+                        text = meta.category,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioBlueBright,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                      )
+                    }
+                  }
+                  Text(
+                    text = meta.summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
             }
           }
         }
@@ -648,6 +971,41 @@ fun InsertObjectDialog(
     },
     confirmButton = {},
     dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL") } },
+  )
+}
+
+@Composable
+fun RenameObjectDialog(
+  currentName: String,
+  onConfirm: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var name by remember(currentName) { mutableStateOf(currentName) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = StudioSurface,
+    title = { Text("Rename Object", color = StudioTextPrimary) },
+    text = {
+      OutlinedTextField(
+        value = name,
+        onValueChange = { name = it },
+        label = { Text("Name") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("rename_object_input"),
+      )
+    },
+    confirmButton = {
+      Button(
+        onClick = { onConfirm(name) },
+        enabled = name.trim().isNotEmpty(),
+        colors = ButtonDefaults.buttonColors(containerColor = StudioBluePrimary),
+      ) {
+        Text("Rename")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
   )
 }
 

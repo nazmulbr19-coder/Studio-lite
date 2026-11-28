@@ -75,9 +75,11 @@ private data class ProjectedBox(
 fun Viewport3DCanvas(
   services: List<RobloxInstance>,
   selectedInstanceId: String?,
+  selectedInstanceIds: Set<String> = emptySet(),
   activeTool: EditorTool,
   camera: CameraState,
   showShadows: Boolean,
+  isPlaytesting: Boolean = false,
   onOrbitCamera: (Float, Float) -> Unit,
   onZoomCamera: (Float) -> Unit,
   onMoveCameraLocal: (Float, Float, Float) -> Unit,
@@ -85,6 +87,11 @@ fun Viewport3DCanvas(
   onSelectInstance: (String?) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val effectiveSelectedIds =
+    remember(selectedInstanceId, selectedInstanceIds) {
+      if (selectedInstanceIds.isNotEmpty()) selectedInstanceIds
+      else listOfNotNull(selectedInstanceId).toSet()
+    }
   val parts = remember(services) { DataModelTreeOps.collectAllParts(services) }
   var projectedBoxes by remember { mutableStateOf<List<ProjectedBox>>(emptyList()) }
   var fps by remember { mutableIntStateOf(60) }
@@ -122,6 +129,10 @@ fun Viewport3DCanvas(
       modifier
         .fillMaxSize()
         .background(Brush.verticalGradient(listOf(Color(0xFF1C2D4F), Color(0xFF4B7BB8), Color(0xFF93B8E0))))
+        .then(
+          if (isPlaytesting) Modifier.border(2.dp, com.example.ui.theme.StudioPlayGreen)
+          else Modifier
+        )
         .testTag("viewport_3d_canvas")
   ) {
     Canvas(
@@ -208,7 +219,7 @@ fun Viewport3DCanvas(
       val nextProjected = mutableListOf<ProjectedBox>()
       for (part in sorted) {
         if (part.transparency >= 1f) continue
-        val bounds = drawPart3D(part, camVec, showShadows, selectedInstanceId == part.id, ::project)
+        val bounds = drawPart3D(part, camVec, showShadows, part.id in effectiveSelectedIds, ::project)
         if (bounds != null) {
           val dist = (part.position - camVec).magnitude()
           nextProjected.add(ProjectedBox(part, bounds, dist))
@@ -240,18 +251,37 @@ fun Viewport3DCanvas(
       }
     }
 
-    // Top-left Live FPS pill
-    Surface(
-      color = StudioSurface.copy(alpha = 0.78f),
-      shape = RoundedCornerShape(8.dp),
+    // Top-left Live FPS pill + Playtest badge
+    Row(
       modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(
-        text = "$fps FPS • ${parts.size} parts",
-        style = MaterialTheme.typography.labelSmall,
-        color = StudioTextPrimary,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-      )
+      Surface(
+        color = StudioSurface.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(8.dp),
+      ) {
+        Text(
+          text = "$fps FPS • ${parts.size} parts",
+          style = MaterialTheme.typography.labelSmall,
+          color = StudioTextPrimary,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+      }
+      if (isPlaytesting) {
+        Surface(
+          color = com.example.ui.theme.StudioPlayGreen.copy(alpha = 0.9f),
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.testTag("viewport_playtest_badge"),
+        ) {
+          Text(
+            text = "PLAYTEST",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          )
+        }
+      }
     }
 
     // Bottom-left Camera Movement Thumbstick

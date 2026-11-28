@@ -5,9 +5,12 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CloudPlaceItem
+import com.example.data.DockLayoutMetrics
 import com.example.data.DockZone
+import com.example.data.InstalledPlugin
 import com.example.data.OutputLogEntry
 import com.example.data.PanelDockState
+import com.example.data.PlaceVersionEntry
 import com.example.data.RecentPlaceEntry
 import com.example.data.RobloxAccountApi
 import com.example.data.RobloxAccountProfile
@@ -70,24 +73,34 @@ data class StudioUiState(
   val accountLookupError: String? = null,
   val oauthAwaitingCallback: Boolean = false,
   val settings: StudioSettingsState = StudioSettingsState(),
-  // Editor Document & Selection
+  // Editor Document & SelectionService
   val document: PlaceDocument = PlaceDocument(),
   val selectedInstanceId: String? = "OBJ_SpawnLocation",
+  val selectedInstanceIds: Set<String> = setOf("OBJ_SpawnLocation"),
+  val isMultiSelectMode: Boolean = false,
   val expandedNodeIds: Set<String> = setOf("SVC_Workspace", "OBJ_Baseplate", "OBJ_SpawnLocation"),
   val explorerSearchQuery: String = "",
-  val clipboardInstance: RobloxInstance? = null,
+  val propertiesSearchQuery: String = "",
+  val clipboardInstances: List<RobloxInstance> = emptyList(),
   val canUndo: Boolean = false,
   val canRedo: Boolean = false,
   // Ribbon & Viewport
   val activeRibbonTab: StudioRibbonTab = StudioRibbonTab.Home,
   val activeTool: EditorTool = EditorTool.Select,
   val isViewportFullscreen: Boolean = false,
+  val isPlaytesting: Boolean = false,
   val camera: CameraState = CameraState(),
   val outputLogs: List<OutputLogEntry> = emptyList(),
+  val commandBarFocusTick: Int = 0,
   // Docking
   val panelStates: Map<StudioPanelId, PanelDockState> = defaultPanelLayout(),
+  val dockMetrics: DockLayoutMetrics = DockLayoutMetrics(),
   val draggingPanel: StudioPanelId? = null,
   val hoveredDockZone: DockZone? = null,
+  // Plugins, Versions & Toolbox Imports
+  val installedPlugins: List<InstalledPlugin> = emptyList(),
+  val placeVersions: List<PlaceVersionEntry> = emptyList(),
+  val toolboxUserModels: List<RobloxInstance> = emptyList(),
   // Modals
   val showAccountModal: Boolean = false,
   val showAddAccountDialog: Boolean = false,
@@ -96,6 +109,16 @@ data class StudioUiState(
   val showFlySpeedModal: Boolean = false,
   val showGameSettingsModal: Boolean = false,
   val showPlaytestAvatarDialog: Boolean = false,
+  val showOpenFromRobloxDialog: Boolean = false,
+  val showPublishDialog: Boolean = false,
+  val publishAsMode: Boolean = false,
+  val showVersionHistoryDialog: Boolean = false,
+  val showPluginManagerDialog: Boolean = false,
+  val showInstallPluginRobloxDialog: Boolean = false,
+  val showRigBuilderDialog: Boolean = false,
+  val showAnimationEditorDialog: Boolean = false,
+  val showAccessoryFittingDialog: Boolean = false,
+  val renameTargetId: String? = null,
   val colorPickerTargetId: String? = null,
   val insertObjectTargetParentId: String? = null,
   val surfacePickerTargetId: String? = null,
@@ -105,13 +128,13 @@ data class StudioUiState(
 fun defaultPanelLayout(): Map<StudioPanelId, PanelDockState> =
   mapOf(
     StudioPanelId.Explorer to
-      PanelDockState(StudioPanelId.Explorer, DockZone.Right, floatX = 60f, floatY = 140f),
+      PanelDockState(StudioPanelId.Explorer, DockZone.Right, lastDockedZone = DockZone.Right, floatX = 60f, floatY = 140f),
     StudioPanelId.Properties to
-      PanelDockState(StudioPanelId.Properties, DockZone.Right, floatX = 80f, floatY = 260f),
+      PanelDockState(StudioPanelId.Properties, DockZone.Right, lastDockedZone = DockZone.Right, floatX = 80f, floatY = 260f),
     StudioPanelId.Output to
-      PanelDockState(StudioPanelId.Output, DockZone.Bottom, floatX = 40f, floatY = 380f),
+      PanelDockState(StudioPanelId.Output, DockZone.Bottom, lastDockedZone = DockZone.Bottom, floatX = 40f, floatY = 380f),
     StudioPanelId.Toolbox to
-      PanelDockState(StudioPanelId.Toolbox, DockZone.Hidden, floatX = 30f, floatY = 140f),
+      PanelDockState(StudioPanelId.Toolbox, DockZone.Hidden, lastDockedZone = DockZone.Left, floatX = 30f, floatY = 140f),
   )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -125,6 +148,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   private val undoStack = ArrayDeque<List<RobloxInstance>>()
   private val redoStack = ArrayDeque<List<RobloxInstance>>()
+  private var prePlaySnapshot: List<RobloxInstance>? = null
+  private var prePlaySelectionId: String? = null
   private var nextLogId = 1L
   private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -323,13 +348,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update {
       it.copy(
         isInEditor = true,
+        isPlaytesting = false,
         document = doc,
         selectedInstanceId = firstSelectable,
+        selectedInstanceIds = setOf(firstSelectable),
+        isMultiSelectMode = false,
         expandedNodeIds = setOf("SVC_Workspace", "OBJ_Baseplate", "OBJ_SpawnLocation"),
         canUndo = false,
         canRedo = false,
         camera = CameraState(),
         activeRibbonTab = StudioRibbonTab.Home,
+        placeVersions =
+          listOf(
+            PlaceVersionEntry(
+              versionNumber = 1,
+              timestampLabel = timeFmt.format(Date()),
+              note = "Opened ${doc.title}",
+              snapshot = doc.rootServices,
+            )
+          ),
       )
     }
     logOutput(logMessage, OutputLogLevel.Info)
@@ -347,6 +384,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun navigateToHomeStartPage() {
+    if (_uiState.value.isPlaytesting) stopPlaytest()
     _uiState.update { it.copy(isInEditor = false, isViewportFullscreen = false) }
     refreshLocalGames()
   }
@@ -483,6 +521,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   fun setPlaytestAvatarDialogVisible(visible: Boolean) =
     _uiState.update { it.copy(showPlaytestAvatarDialog = visible) }
 
+  fun setOpenFromRobloxDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showOpenFromRobloxDialog = visible) }
+
+  fun openPublishDialog(publishAs: Boolean) =
+    _uiState.update { it.copy(showPublishDialog = true, publishAsMode = publishAs) }
+
+  fun closePublishDialog() =
+    _uiState.update { it.copy(showPublishDialog = false) }
+
+  fun setVersionHistoryDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showVersionHistoryDialog = visible) }
+
+  fun setPluginManagerDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showPluginManagerDialog = visible) }
+
+  fun setInstallPluginRobloxDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showInstallPluginRobloxDialog = visible) }
+
+  fun setRigBuilderDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showRigBuilderDialog = visible) }
+
+  fun setAnimationEditorDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showAnimationEditorDialog = visible) }
+
+  fun setAccessoryFittingDialogVisible(visible: Boolean) =
+    _uiState.update { it.copy(showAccessoryFittingDialog = visible) }
+
   fun openColorPicker(instanceId: String?) {
     if (instanceId == null || DataModelTreeOps.findById(_uiState.value.document.rootServices, instanceId)?.isBasePart != true) {
       showToast("Select a part first")
@@ -549,18 +614,67 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
       val current = state.panelStates[panelId] ?: return@update state
       val nextZone =
         if (current.zone == DockZone.Hidden) {
-          when (panelId) {
-            StudioPanelId.Explorer -> DockZone.Right
-            StudioPanelId.Properties -> DockZone.Right
-            StudioPanelId.Output -> DockZone.Bottom
-            StudioPanelId.Toolbox -> DockZone.Left
-          }
+          current.lastDockedZone.takeIf { it != DockZone.Hidden && it != DockZone.Floating }
+            ?: when (panelId) {
+              StudioPanelId.Explorer -> DockZone.Right
+              StudioPanelId.Properties -> DockZone.Right
+              StudioPanelId.Output -> DockZone.Bottom
+              StudioPanelId.Toolbox -> DockZone.Left
+            }
         } else {
           DockZone.Hidden
         }
       state.copy(
         panelStates = state.panelStates + (panelId to current.copy(zone = nextZone))
       )
+    }
+  }
+
+  fun togglePanelFloatDock(panelId: StudioPanelId) {
+    _uiState.update { state ->
+      val current = state.panelStates[panelId] ?: return@update state
+      val next =
+        if (current.zone == DockZone.Floating) {
+          val restore =
+            current.lastDockedZone.takeIf { it != DockZone.Floating && it != DockZone.Hidden }
+              ?: DockZone.Right
+          current.copy(zone = restore)
+        } else {
+          val remembered =
+            if (current.zone != DockZone.Hidden) current.zone else current.lastDockedZone
+          current.copy(zone = DockZone.Floating, lastDockedZone = remembered)
+        }
+      state.copy(panelStates = state.panelStates + (panelId to next))
+    }
+  }
+
+  fun adjustDockPaneSize(zone: DockZone, deltaDp: Float) {
+    _uiState.update { state ->
+      val m = state.dockMetrics
+      val next =
+        when (zone) {
+          DockZone.Left -> m.copy(leftWidthDp = (m.leftWidthDp + deltaDp).coerceIn(150f, 380f))
+          DockZone.Right -> m.copy(rightWidthDp = (m.rightWidthDp - deltaDp).coerceIn(150f, 380f))
+          DockZone.Top -> m.copy(topHeightDp = (m.topHeightDp + deltaDp).coerceIn(110f, 300f))
+          DockZone.Bottom -> m.copy(bottomHeightDp = (m.bottomHeightDp - deltaDp).coerceIn(110f, 320f))
+          else -> m
+        }
+      state.copy(dockMetrics = next)
+    }
+  }
+
+  fun adjustStackSplitRatio(zone: DockZone, deltaRatio: Float) {
+    _uiState.update { state ->
+      val m = state.dockMetrics
+      val next =
+        when (zone) {
+          DockZone.Left -> m.copy(leftStackRatio = (m.leftStackRatio + deltaRatio).coerceIn(0.22f, 0.78f))
+          DockZone.Right -> m.copy(rightStackRatio = (m.rightStackRatio + deltaRatio).coerceIn(0.22f, 0.78f))
+          DockZone.Top -> m.copy(topStackRatio = (m.topStackRatio + deltaRatio).coerceIn(0.22f, 0.78f))
+          DockZone.Bottom -> m.copy(bottomStackRatio = (m.bottomStackRatio + deltaRatio).coerceIn(0.22f, 0.78f))
+          else -> m
+        }
+      state.copy(dockMetrics = next)
     }
   }
 
@@ -572,7 +686,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun resetPanelLayout() {
-    _uiState.update { it.copy(panelStates = defaultPanelLayout()) }
+    _uiState.update {
+      it.copy(
+        panelStates = defaultPanelLayout(),
+        dockMetrics = DockLayoutMetrics(),
+      )
+    }
     showToast("Layout reset to default")
   }
 
@@ -589,13 +708,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
       val existing = state.panelStates[panelId] ?: return@update state
       val next =
         if (zone == DockZone.Floating) {
+          val remembered =
+            if (existing.zone != DockZone.Floating && existing.zone != DockZone.Hidden) existing.zone
+            else existing.lastDockedZone
           existing.copy(
             zone = DockZone.Floating,
+            lastDockedZone = remembered,
             floatX = floatX.coerceAtLeast(8f),
             floatY = floatY.coerceAtLeast(8f),
           )
         } else {
-          existing.copy(zone = zone)
+          existing.copy(zone = zone, lastDockedZone = zone)
         }
       state.copy(
         panelStates = state.panelStates + (panelId to next),
@@ -636,8 +759,83 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  // DataModel Manipulation + Undo / Redo
+  // Playtest RunService + ChangeHistoryService Boundary
+  fun togglePlaytest(atCamera: Boolean = false) {
+    if (_uiState.value.isPlaytesting) stopPlaytest() else startPlaytest(atCamera)
+  }
+
+  fun startPlaytest(atCamera: Boolean = false) {
+    val state = _uiState.value
+    if (state.isPlaytesting) return
+    prePlaySnapshot = state.document.rootServices
+    prePlaySelectionId = state.selectedInstanceId
+
+    val spawnPos =
+      if (atCamera) {
+        Vector3(state.camera.target.x, 0.5f, state.camera.target.z)
+      } else {
+        val spawn =
+          DataModelTreeOps.collectAllParts(state.document.rootServices)
+            .firstOrNull { it.className == "SpawnLocation" }
+        spawn?.let { Vector3(it.position.x, it.position.y + it.size.y * 0.5f, it.position.z) }
+          ?: Vector3(0f, 0.5f, 0f)
+      }
+    val playerName = state.activeAccount?.username ?: "Player1"
+    val rig =
+      PlaceTemplates.createCharacterRig(
+        rigType = state.document.avatarType,
+        origin = spawnPos,
+        rigName = playerName,
+      )
+    val updated = DataModelTreeOps.addChild(state.document.rootServices, "SVC_Workspace", rig)
+    _uiState.update {
+      it.copy(
+        isPlaytesting = true,
+        document = it.document.copy(rootServices = updated),
+        selectedInstanceId = rig.id,
+        selectedInstanceIds = setOf(rig.id),
+        expandedNodeIds = it.expandedNodeIds + "SVC_Workspace" + rig.id,
+        canUndo = false,
+        canRedo = false,
+      )
+    }
+    logOutput(
+      "RunService: Playtest started (${if (atCamera) "Play Here" else "Play"}) • Avatar: ${state.document.avatarType.displayName} (@$playerName)",
+      OutputLogLevel.Print,
+    )
+    showToast("Playtest started (${state.document.avatarType.displayName})")
+  }
+
+  fun stopPlaytest() {
+    val state = _uiState.value
+    if (!state.isPlaytesting) return
+    val restored = prePlaySnapshot ?: state.document.rootServices
+    val restoredSel = prePlaySelectionId ?: "SVC_Workspace"
+    prePlaySnapshot = null
+    prePlaySelectionId = null
+    _uiState.update {
+      it.copy(
+        isPlaytesting = false,
+        document = it.document.copy(rootServices = restored),
+        selectedInstanceId = restoredSel,
+        selectedInstanceIds = setOf(restoredSel),
+        canUndo = undoStack.isNotEmpty(),
+        canRedo = redoStack.isNotEmpty(),
+      )
+    }
+    logOutput("RunService: Playtest stopped — runtime DataModel changes discarded.", OutputLogLevel.Info)
+    showToast("Playtest stopped")
+  }
+
+  // DataModel Manipulation + Undo / Redo (ChangeHistoryService)
   private fun commitTreeChange(newServices: List<RobloxInstance>, logMsg: String? = null) {
+    if (_uiState.value.isPlaytesting) {
+      _uiState.update { state ->
+        state.copy(document = state.document.copy(rootServices = newServices))
+      }
+      if (logMsg != null) logOutput("[Playtest] $logMsg", OutputLogLevel.Info)
+      return
+    }
     undoStack.addLast(_uiState.value.document.rootServices)
     if (undoStack.size > 40) undoStack.removeFirst()
     redoStack.clear()
@@ -652,6 +850,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun undo() {
+    if (_uiState.value.isPlaytesting) {
+      showToast("Undo is disabled during Playtest")
+      return
+    }
     val prev = undoStack.removeLastOrNull() ?: return
     redoStack.addLast(_uiState.value.document.rootServices)
     _uiState.update { state ->
@@ -661,10 +863,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         canRedo = redoStack.isNotEmpty(),
       )
     }
-    logOutput("Undo", OutputLogLevel.Info)
+    logOutput("ChangeHistoryService: Undo", OutputLogLevel.Info)
   }
 
   fun redo() {
+    if (_uiState.value.isPlaytesting) {
+      showToast("Redo is disabled during Playtest")
+      return
+    }
     val next = redoStack.removeLastOrNull() ?: return
     undoStack.addLast(_uiState.value.document.rootServices)
     _uiState.update { state ->
@@ -674,11 +880,62 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         canRedo = redoStack.isNotEmpty(),
       )
     }
-    logOutput("Redo", OutputLogLevel.Info)
+    logOutput("ChangeHistoryService: Redo", OutputLogLevel.Info)
+  }
+
+  // SelectionService (Get / Set / Multi-Select / Select Children)
+  fun toggleMultiSelectMode() {
+    _uiState.update { state ->
+      val nextMode = !state.isMultiSelectMode
+      state.copy(isMultiSelectMode = nextMode)
+    }
   }
 
   fun selectInstance(id: String?) {
-    _uiState.update { it.copy(selectedInstanceId = id) }
+    _uiState.update { state ->
+      if (id == null) {
+        state.copy(selectedInstanceId = null, selectedInstanceIds = emptySet())
+      } else if (state.isMultiSelectMode) {
+        val nextSet =
+          if (id in state.selectedInstanceIds) {
+            val removed = state.selectedInstanceIds - id
+            removed.ifEmpty { setOf(id) }
+          } else {
+            state.selectedInstanceIds + id
+          }
+        val primary = if (id in nextSet) id else nextSet.lastOrNull()
+        state.copy(selectedInstanceId = primary, selectedInstanceIds = nextSet)
+      } else {
+        state.copy(selectedInstanceId = id, selectedInstanceIds = setOf(id))
+      }
+    }
+  }
+
+  fun selectInstances(ids: List<String>) {
+    val set = ids.toSet()
+    _uiState.update {
+      it.copy(
+        selectedInstanceIds = set,
+        selectedInstanceId = ids.firstOrNull(),
+      )
+    }
+  }
+
+  fun selectChildren(parentId: String) {
+    val parent = DataModelTreeOps.findById(_uiState.value.document.rootServices, parentId) ?: return
+    if (parent.children.isEmpty()) {
+      showToast("${parent.name} has no children")
+      return
+    }
+    val childIds = parent.children.map { it.id }
+    _uiState.update {
+      it.copy(
+        selectedInstanceIds = childIds.toSet(),
+        selectedInstanceId = childIds.firstOrNull(),
+        expandedNodeIds = it.expandedNodeIds + parentId,
+      )
+    }
+    logOutput("Selection:Set(${childIds.size} children of ${parent.name})", OutputLogLevel.Info)
   }
 
   fun toggleExpandNode(id: String) {
@@ -690,12 +947,44 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun expandAllNodes() {
-    val all = DataModelTreeOps.collectExpandableIds(_uiState.value.document.rootServices)
-    _uiState.update { it.copy(expandedNodeIds = all) }
+  fun expandAllNodes(rootNodeId: String? = null) {
+    val root = _uiState.value.document.rootServices
+    if (rootNodeId == null) {
+      val all = DataModelTreeOps.collectExpandableIds(root)
+      _uiState.update { it.copy(expandedNodeIds = all) }
+    } else {
+      val target = DataModelTreeOps.findById(root, rootNodeId) ?: return
+      val subIds = DataModelTreeOps.collectSubtreeExpandableIds(target)
+      _uiState.update { it.copy(expandedNodeIds = it.expandedNodeIds + subIds) }
+    }
+  }
+
+  fun collapseAllNodes() {
+    _uiState.update { it.copy(expandedNodeIds = emptySet()) }
   }
 
   fun updateExplorerSearch(q: String) = _uiState.update { it.copy(explorerSearchQuery = q) }
+
+  fun updatePropertiesSearch(q: String) = _uiState.update { it.copy(propertiesSearchQuery = q) }
+
+  fun openRenameDialog(instanceId: String) {
+    val inst = DataModelTreeOps.findById(_uiState.value.document.rootServices, instanceId) ?: return
+    if (inst.isService) {
+      showToast("Cannot rename Roblox service ${inst.name}")
+      return
+    }
+    _uiState.update { it.copy(renameTargetId = instanceId) }
+  }
+
+  fun closeRenameDialog() = _uiState.update { it.copy(renameTargetId = null) }
+
+  fun renameInstance(instanceId: String, newName: String) {
+    val clean = newName.trim()
+    if (clean.isEmpty()) return
+    val updated = DataModelTreeOps.updateNode(_uiState.value.document.rootServices, instanceId) { it.copy(name = clean) }
+    commitTreeChange(updated, "Renamed object to \"$clean\"")
+    _uiState.update { it.copy(renameTargetId = null) }
+  }
 
   fun insertObject(
     className: String,
@@ -705,10 +994,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val targetParent =
       parentId
         ?: when {
-          className.startsWith("UI") || className in listOf("ScreenGui", "Frame", "TextLabel", "TextButton", "TextBox", "ImageLabel", "ImageButton", "ScrollingFrame", "CanvasGroup") ->
-            if (className == "ScreenGui") "SVC_StarterGui"
-            else _uiState.value.selectedInstanceId ?: "SVC_StarterGui"
+          className == "ScreenGui" -> "SVC_StarterGui"
+          className.startsWith("UI") || className in listOf("Frame", "TextLabel", "TextButton", "TextBox", "ImageLabel", "ImageButton", "ScrollingFrame", "CanvasGroup") ->
+            _uiState.value.selectedInstanceId ?: "SVC_StarterGui"
           className == "Team" -> "SVC_Teams"
+          className in listOf("Sky", "Atmosphere") -> "SVC_Lighting"
           else -> "SVC_Workspace"
         }
     val base = PlaceTemplates.createDefaultInstance(className)
@@ -719,11 +1009,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
       } else {
         base
       }
+    val parentName = DataModelTreeOps.findById(_uiState.value.document.rootServices, targetParent)?.name ?: "Workspace"
     val updated = DataModelTreeOps.addChild(_uiState.value.document.rootServices, targetParent, instance)
-    commitTreeChange(updated, "Inserted ${instance.className} into Workspace")
+    commitTreeChange(updated, "Inserted ${instance.className} into $parentName")
     _uiState.update {
       it.copy(
         selectedInstanceId = instance.id,
+        selectedInstanceIds = setOf(instance.id),
         expandedNodeIds = it.expandedNodeIds + targetParent,
         insertObjectTargetParentId = null,
       )
@@ -731,32 +1023,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun updateSelectedInstance(transform: (RobloxInstance) -> RobloxInstance) {
-    val targetId = _uiState.value.selectedInstanceId ?: return
-    val updated = DataModelTreeOps.updateNode(_uiState.value.document.rootServices, targetId, transform)
+    val targets = _uiState.value.selectedInstanceIds.ifEmpty {
+      listOfNotNull(_uiState.value.selectedInstanceId).toSet()
+    }
+    if (targets.isEmpty()) return
+    val updated = DataModelTreeOps.updateNodes(_uiState.value.document.rootServices, targets, transform)
     commitTreeChange(updated)
   }
 
   fun applyColorToInstance(instanceId: String, color: Color3, brickColorName: String) {
+    val targets =
+      if (instanceId in _uiState.value.selectedInstanceIds && _uiState.value.selectedInstanceIds.size > 1) {
+        _uiState.value.selectedInstanceIds
+      } else {
+        setOf(instanceId)
+      }
     val updated =
-      DataModelTreeOps.updateNode(_uiState.value.document.rootServices, instanceId) {
-        it.copy(color = color, brickColorName = brickColorName)
+      DataModelTreeOps.updateNodes(_uiState.value.document.rootServices, targets) { inst ->
+        val nextAttrs =
+          if (inst.className == "Team" || inst.className == "SpawnLocation") {
+            inst.attributes + ("TeamColor" to brickColorName)
+          } else {
+            inst.attributes
+          }
+        inst.copy(color = color, brickColorName = brickColorName, attributes = nextAttrs)
       }
     commitTreeChange(updated, "Set Color to $brickColorName (${color.toHex()})")
   }
 
   fun applyMaterialToSelected(material: RobloxMaterial) {
-    val sel = DataModelTreeOps.findById(_uiState.value.document.rootServices, _uiState.value.selectedInstanceId)
-    if (sel == null || !sel.isBasePart) {
+    val selIds = _uiState.value.selectedInstanceIds.ifEmpty {
+      listOfNotNull(_uiState.value.selectedInstanceId).toSet()
+    }
+    val hasPart = selIds.any { DataModelTreeOps.findById(_uiState.value.document.rootServices, it)?.isBasePart == true }
+    if (!hasPart) {
       showToast("Select a part first")
       return
     }
-    updateSelectedInstance { it.copy(material = material) }
+    updateSelectedInstance { inst -> if (inst.isBasePart) inst.copy(material = material) else inst }
     logOutput("Material set to Enum.Material.${material.name}", OutputLogLevel.Info)
   }
 
   fun applySurfaceToInstance(instanceId: String, face: NormalId?, surface: SurfaceType) {
+    val targets =
+      if (instanceId in _uiState.value.selectedInstanceIds && _uiState.value.selectedInstanceIds.size > 1) {
+        _uiState.value.selectedInstanceIds
+      } else {
+        setOf(instanceId)
+      }
     val updated =
-      DataModelTreeOps.updateNode(_uiState.value.document.rootServices, instanceId) { part ->
+      DataModelTreeOps.updateNodes(_uiState.value.document.rootServices, targets) { part ->
         when (face) {
           null ->
             part.copy(
@@ -779,61 +1095,378 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun deleteSelectedInstance() {
-    val targetId = _uiState.value.selectedInstanceId ?: return
-    val inst = DataModelTreeOps.findById(_uiState.value.document.rootServices, targetId) ?: return
-    if (inst.isService) {
-      showToast("Cannot delete Roblox service ${inst.name}")
+    val root = _uiState.value.document.rootServices
+    val targets =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+        .filter { id -> DataModelTreeOps.findById(root, id)?.isService == false }
+        .toSet()
+    if (targets.isEmpty()) {
+      showToast("Cannot delete Roblox services")
       return
     }
-    val updated = DataModelTreeOps.removeNode(_uiState.value.document.rootServices, targetId)
-    commitTreeChange(updated, "Deleted ${inst.name} (${inst.className})")
-    _uiState.update { it.copy(selectedInstanceId = "SVC_Workspace") }
+    val updated = DataModelTreeOps.removeNodes(root, targets)
+    val label =
+      if (targets.size == 1) DataModelTreeOps.findById(root, targets.first())?.name ?: "object"
+      else "${targets.size} objects"
+    commitTreeChange(updated, "Deleted $label")
+    _uiState.update { it.copy(selectedInstanceId = "SVC_Workspace", selectedInstanceIds = setOf("SVC_Workspace")) }
   }
 
   fun copySelectedInstance() {
-    val inst = DataModelTreeOps.findById(_uiState.value.document.rootServices, _uiState.value.selectedInstanceId)
-    if (inst == null || inst.isService) {
-      showToast("Select an object to copy")
+    val root = _uiState.value.document.rootServices
+    val targets =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .filter { !it.isService }
+    if (targets.isEmpty()) {
+      showToast("Select one or more objects to copy")
       return
     }
-    _uiState.update { it.copy(clipboardInstance = inst) }
-    showToast("Copied ${inst.name}")
+    _uiState.update { it.copy(clipboardInstances = targets) }
+    val msg = if (targets.size == 1) "Copied ${targets.first().name}" else "Copied ${targets.size} objects"
+    showToast(msg)
   }
 
-  fun pasteIntoSelectedOrWorkspace() {
-    val clip = _uiState.value.clipboardInstance ?: return
-    val parentId = _uiState.value.selectedInstanceId ?: "SVC_Workspace"
-    val clone = clip.deepCopyWithNewIds().let {
-      if (it.isBasePart) it.copy(position = it.position + Vector3(2f, 0f, 0f)) else it
+  fun cutSelectedInstance() {
+    val root = _uiState.value.document.rootServices
+    val targets =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .filter { !it.isService }
+    if (targets.isEmpty()) {
+      showToast("Select non-service objects to cut")
+      return
     }
-    val updated = DataModelTreeOps.addChild(_uiState.value.document.rootServices, parentId, clone)
-    commitTreeChange(updated, "Pasted ${clone.name}")
-    _uiState.update { it.copy(selectedInstanceId = clone.id) }
+    val ids = targets.map { it.id }.toSet()
+    val updated = DataModelTreeOps.removeNodes(root, ids)
+    _uiState.update {
+      it.copy(
+        clipboardInstances = targets,
+        selectedInstanceId = "SVC_Workspace",
+        selectedInstanceIds = setOf("SVC_Workspace"),
+      )
+    }
+    val label = if (targets.size == 1) targets.first().name else "${targets.size} objects"
+    commitTreeChange(updated, "Cut $label")
+    showToast("Cut $label")
+  }
+
+  fun pasteIntoSelectedOrWorkspace(explicitParentId: String? = null) {
+    val clip = _uiState.value.clipboardInstances
+    if (clip.isEmpty()) {
+      showToast("Clipboard is empty")
+      return
+    }
+    val parentId = explicitParentId ?: _uiState.value.selectedInstanceId ?: "SVC_Workspace"
+    val clones =
+      clip.map { item ->
+        item.deepCopyWithNewIds().let {
+          if (it.isBasePart) it.copy(position = it.position + Vector3(2f, 0f, 0f)) else it
+        }
+      }
+    val updated = DataModelTreeOps.addChildren(_uiState.value.document.rootServices, parentId, clones)
+    val label = if (clones.size == 1) clones.first().name else "${clones.size} objects"
+    commitTreeChange(updated, "Pasted $label")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = clones.first().id,
+        selectedInstanceIds = clones.map { c -> c.id }.toSet(),
+        expandedNodeIds = it.expandedNodeIds + parentId,
+      )
+    }
   }
 
   fun duplicateSelectedInstance() {
-    val targetId = _uiState.value.selectedInstanceId ?: return
-    val inst = DataModelTreeOps.findById(_uiState.value.document.rootServices, targetId) ?: return
-    if (inst.isService) return
-    val parentId = DataModelTreeOps.findParentId(_uiState.value.document.rootServices, targetId) ?: "SVC_Workspace"
-    val clone = inst.deepCopyWithNewIds().let {
-      if (it.isBasePart) it.copy(position = it.position + Vector3(4f, 0f, 0f)) else it
+    val root = _uiState.value.document.rootServices
+    val targets =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .filter { !it.isService }
+    if (targets.isEmpty()) return
+    var nextTree = root
+    val clonedIds = mutableListOf<String>()
+    for (inst in targets) {
+      val parentId = DataModelTreeOps.findParentId(nextTree, inst.id) ?: "SVC_Workspace"
+      val clone =
+        inst.deepCopyWithNewIds().let {
+          if (it.isBasePart) it.copy(position = it.position + Vector3(4f, 0f, 0f)) else it
+        }
+      nextTree = DataModelTreeOps.addChild(nextTree, parentId, clone)
+      clonedIds.add(clone.id)
     }
-    val updated = DataModelTreeOps.addChild(_uiState.value.document.rootServices, parentId, clone)
-    commitTreeChange(updated, "Duplicated ${inst.name}")
-    _uiState.update { it.copy(selectedInstanceId = clone.id) }
+    val label = if (targets.size == 1) targets.first().name else "${targets.size} objects"
+    commitTreeChange(nextTree, "Duplicated $label")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = clonedIds.firstOrNull(),
+        selectedInstanceIds = clonedIds.toSet(),
+      )
+    }
   }
 
   fun groupSelectedIntoModel() {
-    val targetId = _uiState.value.selectedInstanceId ?: return
-    val inst = DataModelTreeOps.findById(_uiState.value.document.rootServices, targetId) ?: return
-    if (inst.isService) return
-    val parentId = DataModelTreeOps.findParentId(_uiState.value.document.rootServices, targetId) ?: "SVC_Workspace"
-    val without = DataModelTreeOps.removeNode(_uiState.value.document.rootServices, targetId)
-    val model = RobloxInstance(className = "Model", name = "Model", children = listOf(inst))
+    val root = _uiState.value.document.rootServices
+    val targets =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .filter { !it.isService }
+    if (targets.isEmpty()) return
+    val parentId = DataModelTreeOps.findParentId(root, targets.first().id) ?: "SVC_Workspace"
+    val targetIdSet = targets.map { it.id }.toSet()
+    val without = DataModelTreeOps.removeNodes(root, targetIdSet)
+    val model = RobloxInstance(className = "Model", name = "Model", children = targets)
     val updated = DataModelTreeOps.addChild(without, parentId, model)
-    commitTreeChange(updated, "Grouped ${inst.name} into Model")
-    _uiState.update { it.copy(selectedInstanceId = model.id, expandedNodeIds = it.expandedNodeIds + model.id) }
+    commitTreeChange(updated, "Grouped ${targets.size} object(s) into Model")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = model.id,
+        selectedInstanceIds = setOf(model.id),
+        expandedNodeIds = it.expandedNodeIds + parentId + model.id,
+      )
+    }
+  }
+
+  fun ungroupSelectedContainer() {
+    val root = _uiState.value.document.rootServices
+    val targetId = _uiState.value.selectedInstanceId ?: return
+    val container = DataModelTreeOps.findById(root, targetId) ?: return
+    if (container.isService || (container.className != "Model" && container.className != "Folder")) {
+      showToast("Select a Model or Folder to Ungroup")
+      return
+    }
+    val parentId = DataModelTreeOps.findParentId(root, targetId) ?: "SVC_Workspace"
+    val promoted = container.children
+    var nextTree = DataModelTreeOps.removeNode(root, targetId)
+    if (promoted.isNotEmpty()) {
+      nextTree = DataModelTreeOps.addChildren(nextTree, parentId, promoted)
+    }
+    commitTreeChange(nextTree, "Ungrouped ${container.name} (${promoted.size} children)")
+    val newIds = promoted.map { it.id }
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = newIds.firstOrNull() ?: parentId,
+        selectedInstanceIds = if (newIds.isNotEmpty()) newIds.toSet() else setOf(parentId),
+        expandedNodeIds = it.expandedNodeIds + parentId,
+      )
+    }
+  }
+
+  // Solid Modeling (CSG: Union / Intersect / Negate / Separate)
+  fun applyCsgOperation(operation: String) {
+    val root = _uiState.value.document.rootServices
+    val targetId = _uiState.value.selectedInstanceId
+    val selected = DataModelTreeOps.findById(root, targetId)
+    if (selected == null || selected.isService) {
+      showToast("Select a Part or Model for $operation")
+      return
+    }
+    val parentId = DataModelTreeOps.findParentId(root, selected.id) ?: "SVC_Workspace"
+    when (operation) {
+      "Negate" -> {
+        if (!selected.isBasePart) {
+          showToast("Select a BasePart to Negate")
+          return
+        }
+        if (selected.className == "NegateOperation") {
+          val restoredClass = selected.attributes["OriginalClassName"] ?: "Part"
+          val restored =
+            selected.copy(
+              className = restoredClass,
+              name = restoredClass,
+              transparency = selected.attributes["OriginalTransparency"]?.toFloatOrNull() ?: 0f,
+              color = Color3.fromHex(selected.attributes["OriginalColor"] ?: "") ?: selected.color,
+              attributes = selected.attributes - listOf("OriginalClassName", "OriginalTransparency", "OriginalColor"),
+            )
+          val updated = DataModelTreeOps.updateNode(root, selected.id) { restored }
+          commitTreeChange(updated, "Restored NegateOperation to $restoredClass")
+        } else {
+          val negated =
+            selected.copy(
+              className = "NegateOperation",
+              name = "Negate",
+              color = Color3.fromRgb(236, 109, 126),
+              brickColorName = "Carnation pink",
+              transparency = 0.45f,
+              canCollide = false,
+              attributes =
+                selected.attributes +
+                  mapOf(
+                    "OriginalClassName" to selected.className,
+                    "OriginalTransparency" to selected.transparency.toString(),
+                    "OriginalColor" to selected.color.toHex(),
+                  ),
+            )
+          val updated = DataModelTreeOps.updateNode(root, selected.id) { negated }
+          commitTreeChange(updated, "CSG Negate applied -> NegateOperation")
+        }
+      }
+
+      "Union", "Intersect" -> {
+        val multiSelectedParts =
+          _uiState.value.selectedInstanceIds
+            .mapNotNull { DataModelTreeOps.findById(root, it) }
+            .filter { it.isBasePart }
+        val partsToCombine: List<RobloxInstance> =
+          if (multiSelectedParts.size >= 2) {
+            multiSelectedParts
+          } else if (selected.className == "Model") {
+            selected.children.filter { it.isBasePart }
+          } else if (selected.isBasePart) {
+            val parent = DataModelTreeOps.findById(root, parentId)
+            val overlappingSiblings =
+              parent?.children?.filter {
+                it.id != selected.id && it.isBasePart && !it.locked && partsOverlapOrTouch(selected, it)
+              }.orEmpty()
+            listOf(selected) + overlappingSiblings
+          } else {
+            emptyList()
+          }
+
+        if (partsToCombine.isEmpty()) {
+          showToast("Select a BasePart, multiple BaseParts, or a Model with parts to $operation")
+          return
+        }
+
+        val unionBounds = computeCombinedBounds(partsToCombine, intersectOnly = (operation == "Intersect"))
+        val resultClass = if (operation == "Intersect") "IntersectOperation" else "UnionOperation"
+        val primary = partsToCombine.firstOrNull { it.className != "NegateOperation" } ?: partsToCombine.first()
+        val combined =
+          RobloxInstance(
+            className = resultClass,
+            name = if (operation == "Intersect") "Intersect" else "Union",
+            position = unionBounds.first,
+            size = unionBounds.second,
+            color = primary.color,
+            brickColorName = primary.brickColorName,
+            material = primary.material,
+            anchored = primary.anchored,
+            canCollide = primary.canCollide,
+            children = partsToCombine,
+            attributes = mapOf("CSGSourceCount" to partsToCombine.size.toString(), "UsePartColor" to "false"),
+          )
+
+        var nextTree = root
+        if (selected.className == "Model" && multiSelectedParts.size < 2) {
+          nextTree = DataModelTreeOps.removeNode(nextTree, selected.id)
+        } else {
+          for (p in partsToCombine) {
+            nextTree = DataModelTreeOps.removeNode(nextTree, p.id)
+          }
+        }
+        nextTree = DataModelTreeOps.addChild(nextTree, parentId, combined)
+        commitTreeChange(nextTree, "CSG $operation created $resultClass (${partsToCombine.size} parts)")
+        _uiState.update { it.copy(selectedInstanceId = combined.id, selectedInstanceIds = setOf(combined.id)) }
+      }
+
+      "Separate" -> {
+        if (selected.className !in listOf("UnionOperation", "IntersectOperation", "NegateOperation")) {
+          showToast("Select a UnionOperation, IntersectOperation, or NegateOperation to Separate")
+          return
+        }
+        if (selected.className == "NegateOperation") {
+          applyCsgOperation("Negate")
+          return
+        }
+        val restoredChildren = selected.children.ifEmpty {
+          listOf(
+            selected.copy(
+              className = "Part",
+              name = "Part",
+              children = emptyList(),
+              attributes = selected.attributes - listOf("CSGSourceCount", "UsePartColor"),
+            )
+          )
+        }
+        var nextTree = DataModelTreeOps.removeNode(root, selected.id)
+        for (child in restoredChildren) {
+          val cleanChild =
+            if (child.className == "NegateOperation") {
+              child.copy(
+                className = child.attributes["OriginalClassName"] ?: "Part",
+                name = child.attributes["OriginalClassName"] ?: "Part",
+                transparency = child.attributes["OriginalTransparency"]?.toFloatOrNull() ?: 0f,
+              )
+            } else {
+              child
+            }
+          nextTree = DataModelTreeOps.addChild(nextTree, parentId, cleanChild)
+        }
+        commitTreeChange(nextTree, "CSG Separate restored ${restoredChildren.size} part(s)")
+        val restoredIds = restoredChildren.map { it.id }
+        _uiState.update {
+          it.copy(
+            selectedInstanceId = restoredIds.firstOrNull() ?: parentId,
+            selectedInstanceIds = if (restoredIds.isNotEmpty()) restoredIds.toSet() else setOf(parentId),
+          )
+        }
+      }
+    }
+  }
+
+  private fun partsOverlapOrTouch(a: RobloxInstance, b: RobloxInstance): Boolean {
+    val dx = kotlin.math.abs(a.position.x - b.position.x)
+    val dy = kotlin.math.abs(a.position.y - b.position.y)
+    val dz = kotlin.math.abs(a.position.z - b.position.z)
+    val rx = (a.size.x + b.size.x) * 0.5f + 0.5f
+    val ry = (a.size.y + b.size.y) * 0.5f + 0.5f
+    val rz = (a.size.z + b.size.z) * 0.5f + 0.5f
+    return dx <= rx && dy <= ry && dz <= rz
+  }
+
+  private fun computeCombinedBounds(parts: List<RobloxInstance>, intersectOnly: Boolean): Pair<Vector3, Vector3> {
+    if (parts.isEmpty()) return Vector3.Zero to Vector3(4f, 1f, 2f)
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var minZ = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    var maxZ = Float.NEGATIVE_INFINITY
+    if (intersectOnly && parts.size >= 2) {
+      minX = parts.maxOf { it.position.x - it.size.x * 0.5f }
+      minY = parts.maxOf { it.position.y - it.size.y * 0.5f }
+      minZ = parts.maxOf { it.position.z - it.size.z * 0.5f }
+      maxX = parts.minOf { it.position.x + it.size.x * 0.5f }
+      maxY = parts.minOf { it.position.y + it.size.y * 0.5f }
+      maxZ = parts.minOf { it.position.z + it.size.z * 0.5f }
+      if (maxX <= minX || maxY <= minY || maxZ <= minZ) {
+        return computeCombinedBounds(parts, intersectOnly = false)
+      }
+    } else {
+      for (p in parts) {
+        minX = kotlin.math.min(minX, p.position.x - p.size.x * 0.5f)
+        minY = kotlin.math.min(minY, p.position.y - p.size.y * 0.5f)
+        minZ = kotlin.math.min(minZ, p.position.z - p.size.z * 0.5f)
+        maxX = kotlin.math.max(maxX, p.position.x + p.size.x * 0.5f)
+        maxY = kotlin.math.max(maxY, p.position.y + p.size.y * 0.5f)
+        maxZ = kotlin.math.max(maxZ, p.position.z + p.size.z * 0.5f)
+      }
+    }
+    val center = Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f)
+    val sz = Vector3((maxX - minX).coerceAtLeast(0.5f), (maxY - minY).coerceAtLeast(0.5f), (maxZ - minZ).coerceAtLeast(0.5f))
+    return center to sz
+  }
+
+  // Rig Builder & Avatar Tools
+  fun insertCharacterRig(rigType: GameAvatarType, rigName: String = "${rigType.displayName}Rig") {
+    val target = _uiState.value.camera.target
+    val origin = Vector3(target.x, 0f, target.z)
+    val rig = PlaceTemplates.createCharacterRig(rigType = rigType, origin = origin, rigName = rigName)
+    val updated = DataModelTreeOps.addChild(_uiState.value.document.rootServices, "SVC_Workspace", rig)
+    commitTreeChange(updated, "Rig Builder: Inserted ${rigType.displayName} rig \"$rigName\" into Workspace")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = rig.id,
+        selectedInstanceIds = setOf(rig.id),
+        expandedNodeIds = it.expandedNodeIds + "SVC_Workspace" + rig.id,
+        showRigBuilderDialog = false,
+      )
+    }
+    showToast("Inserted ${rigType.displayName} Rig ($rigName)")
   }
 
   // Camera controls
@@ -888,6 +1521,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
       _uiState.update {
         it.copy(camera = it.camera.copy(target = inst.position, distance = dist))
       }
+    } else {
+      val nestedParts = DataModelTreeOps.collectAllParts(listOf(inst))
+      if (nestedParts.isNotEmpty()) {
+        val (center, sz) = computeCombinedBounds(nestedParts, intersectOnly = false)
+        val dist = (sz.magnitude() * 1.4f).coerceIn(12f, 140f)
+        _uiState.update {
+          it.copy(camera = it.camera.copy(target = center, distance = dist))
+        }
+      }
     }
   }
 
@@ -917,6 +1559,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val inner = cmd.removePrefix("print(").removeSuffix(")").trim().trim('"', '\'')
         logOutput(inner, OutputLogLevel.Print)
       }
+      cmd.contains("Selection:Get()") -> {
+        val root = _uiState.value.document.rootServices
+        val names = _uiState.value.selectedInstanceIds.mapNotNull { DataModelTreeOps.findById(root, it)?.name }
+        logOutput("Selection:Get() -> { ${names.joinToString(", ")} }", OutputLogLevel.Print)
+      }
       cmd.contains("Instance.new(\"Part\")") -> {
         insertObject("Part", "SVC_Workspace")
       }
@@ -927,6 +1574,211 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         logOutput("Executed command in Studio command bar.", OutputLogLevel.Print)
       }
     }
+  }
+
+  fun focusCommandBar() {
+    _uiState.update { state ->
+      val outState = state.panelStates[StudioPanelId.Output]
+      val nextPanels =
+        if (outState != null && outState.zone == DockZone.Hidden) {
+          state.panelStates + (StudioPanelId.Output to outState.copy(zone = DockZone.Bottom))
+        } else {
+          state.panelStates
+        }
+      state.copy(
+        panelStates = nextPanels,
+        commandBarFocusTick = state.commandBarFocusTick + 1,
+      )
+    }
+  }
+
+  // File Menu Extensions: Export Selection, Import Model, Publish, Version History, Plugins
+  fun exportSelectionToUri(uri: Uri) {
+    val target = DataModelTreeOps.findById(_uiState.value.document.rootServices, _uiState.value.selectedInstanceId)
+    if (target == null || target.isService) {
+      showToast("Select a non-service object to export")
+      return
+    }
+    viewModelScope.launch {
+      repository.exportSelectionToUri(uri, target)
+        .onSuccess {
+          logOutput("Exported selection \"${target.name}\" (${target.className}) as Roblox XML Model.", OutputLogLevel.Info)
+          showToast("Exported ${target.name} (.rbxmx)")
+        }
+        .onFailure { err ->
+          showToast("Export selection failed: ${err.message}")
+        }
+    }
+  }
+
+  fun importModelIntoToolbox(uri: Uri, displayName: String) {
+    viewModelScope.launch {
+      repository.readModelFromUri(uri, displayName)
+        .onSuccess { model ->
+          val tbState = _uiState.value.panelStates[StudioPanelId.Toolbox]
+          val updatedPanels =
+            if (tbState != null && tbState.zone == DockZone.Hidden) {
+              _uiState.value.panelStates + (StudioPanelId.Toolbox to tbState.copy(zone = DockZone.Left))
+            } else {
+              _uiState.value.panelStates
+            }
+          _uiState.update {
+            it.copy(
+              toolboxUserModels = listOf(model) + it.toolboxUserModels,
+              panelStates = updatedPanels,
+            )
+          }
+          logOutput("Imported \"${model.name}\" into Toolbox.", OutputLogLevel.Info)
+          showToast("Added \"${model.name}\" to Toolbox")
+        }
+        .onFailure { err ->
+          showToast(err.message ?: "Failed to import model")
+        }
+    }
+  }
+
+  fun insertToolboxModel(model: RobloxInstance) {
+    val clone = model.deepCopyWithNewIds()
+    val updated = DataModelTreeOps.addChild(_uiState.value.document.rootServices, "SVC_Workspace", clone)
+    commitTreeChange(updated, "Inserted Toolbox model \"${clone.name}\" into Workspace")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = clone.id,
+        expandedNodeIds = it.expandedNodeIds + "SVC_Workspace",
+      )
+    }
+  }
+
+  fun publishPlaceToRoblox(placeTitle: String, description: String, publishAsNew: Boolean) {
+    val cleanTitle = placeTitle.trim().ifEmpty { _uiState.value.document.title }
+    val currentDoc = _uiState.value.document.copy(title = cleanTitle)
+    _uiState.update { it.copy(document = currentDoc, showPublishDialog = false) }
+    viewModelScope.launch {
+      val savedFile = repository.savePlaceToInternalStorage(currentDoc)
+      val nextVerNum = (_uiState.value.placeVersions.maxOfOrNull { it.versionNumber } ?: 0) + 1
+      val note =
+        buildString {
+          append(if (publishAsNew) "Published new place" else "Published update")
+          if (description.isNotBlank()) append(": ${description.trim()}")
+        }
+      val entry =
+        PlaceVersionEntry(
+          versionNumber = nextVerNum,
+          timestampLabel = timeFmt.format(Date()),
+          note = note,
+          snapshot = currentDoc.rootServices,
+        )
+      _uiState.update {
+        it.copy(
+          document = currentDoc.copy(filePath = savedFile.absolutePath, lastModifiedEpochMs = System.currentTimeMillis()),
+          placeVersions = listOf(entry) + it.placeVersions,
+        )
+      }
+      refreshLocalGames()
+      val account = _uiState.value.activeAccount
+      if (account?.isOAuthAuthenticated == true) {
+        logOutput("Published \"$cleanTitle\" (v$nextVerNum) for @${account.username}.", OutputLogLevel.Print)
+        showToast("Published \"$cleanTitle\" v$nextVerNum")
+      } else {
+        logOutput("Saved & recorded version v$nextVerNum for \"$cleanTitle\" (Sign in via Roblox OAuth in Account menu for Cloud publishing).", OutputLogLevel.Info)
+        showToast("Saved version v$nextVerNum of \"$cleanTitle\"")
+      }
+    }
+  }
+
+  fun restorePlaceVersion(entry: PlaceVersionEntry) {
+    commitTreeChange(entry.snapshot, "Restored place to Version ${entry.versionNumber} (${entry.timestampLabel})")
+    _uiState.update { it.copy(showVersionHistoryDialog = false) }
+    showToast("Restored Version ${entry.versionNumber}")
+  }
+
+  fun installPluginFromRoblox(idOrUrl: String) {
+    val clean = idOrUrl.trim()
+    val numericId = Regex("(\\d{4,})").find(clean)?.groupValues?.getOrNull(1)
+    if (numericId == null && clean.isEmpty()) {
+      showToast("Enter a Roblox Plugin ID or Creator Store URL")
+      return
+    }
+    val id = numericId ?: clean.hashCode().toString()
+    val name = if (numericId != null) "Plugin_$numericId" else clean.take(18)
+    val plugin =
+      InstalledPlugin(
+        id = "PLG_$id",
+        name = name,
+        sourceLabel = if (numericId != null) "rbxassetid://$numericId" else clean,
+        enabled = true,
+        ribbonLabel = name.take(12),
+      )
+    _uiState.update { state ->
+      val deduped = state.installedPlugins.filterNot { it.id == plugin.id }
+      state.copy(
+        installedPlugins = deduped + plugin,
+        showInstallPluginRobloxDialog = false,
+      )
+    }
+    logOutput("Installed plugin \"${plugin.name}\" (${plugin.sourceLabel})", OutputLogLevel.Info)
+    showToast("Installed plugin: ${plugin.name}")
+  }
+
+  fun installPluginFromFile(uri: Uri, displayName: String) {
+    viewModelScope.launch {
+      repository.readModelFromUri(uri, displayName)
+        .onSuccess { inst ->
+          val plugin =
+            InstalledPlugin(
+              id = "PLG_FILE_${inst.id}",
+              name = inst.name,
+              sourceLabel = displayName,
+              enabled = true,
+              ribbonLabel = inst.name.take(12),
+            )
+          _uiState.update { state ->
+            state.copy(installedPlugins = state.installedPlugins + plugin)
+          }
+          logOutput("Installed local plugin \"${plugin.name}\" from $displayName", OutputLogLevel.Info)
+          showToast("Installed plugin: ${plugin.name}")
+        }
+        .onFailure { err ->
+          showToast(err.message ?: "Unable to load plugin file")
+        }
+    }
+  }
+
+  fun togglePluginEnabled(pluginId: String) {
+    _uiState.update { state ->
+      state.copy(
+        installedPlugins =
+          state.installedPlugins.map { p ->
+            if (p.id == pluginId) p.copy(enabled = !p.enabled) else p
+          }
+      )
+    }
+  }
+
+  fun removePlugin(pluginId: String) {
+    _uiState.update { state ->
+      state.copy(installedPlugins = state.installedPlugins.filterNot { it.id == pluginId })
+    }
+    showToast("Plugin uninstalled")
+  }
+
+  fun reloadPlugins() {
+    val count = _uiState.value.installedPlugins.count { it.enabled }
+    logOutput("PluginService: Reloaded $count active plugin(s).", OutputLogLevel.Info)
+    showToast("Reloaded $count plugin(s)")
+  }
+
+  fun runInstalledPlugin(plugin: InstalledPlugin) {
+    _uiState.update { state ->
+      state.copy(
+        installedPlugins =
+          state.installedPlugins.map {
+            if (it.id == plugin.id) it.copy(actionCount = it.actionCount + 1) else it
+          }
+      )
+    }
+    logOutput("Plugin [${plugin.name}]: Invoked toolbar action (${plugin.sourceLabel}).", OutputLogLevel.Print)
+    showToast("Ran plugin: ${plugin.name}")
   }
 
   fun showToast(message: String) = _uiState.update { it.copy(toastMessage = message) }

@@ -45,7 +45,11 @@ data class RobloxInstance(
         className == "TrussPart" ||
         className == "SpawnLocation" ||
         className == "Seat" ||
-        className == "VehicleSeat"
+        className == "VehicleSeat" ||
+        className == "MeshPart" ||
+        className == "UnionOperation" ||
+        className == "NegateOperation" ||
+        className == "IntersectOperation"
 
   fun deepCopyWithNewIds(): RobloxInstance =
     copy(
@@ -106,6 +110,20 @@ object DataModelTreeOps {
       }
     }
 
+  fun updateNodes(
+    nodes: List<RobloxInstance>,
+    targetIds: Set<String>,
+    transform: (RobloxInstance) -> RobloxInstance,
+  ): List<RobloxInstance> =
+    nodes.map { node ->
+      val updatedSelf = if (node.id in targetIds) transform(node) else node
+      if (updatedSelf.children.isNotEmpty()) {
+        updatedSelf.copy(children = updateNodes(updatedSelf.children, targetIds, transform))
+      } else {
+        updatedSelf
+      }
+    }
+
   fun addChild(
     nodes: List<RobloxInstance>,
     parentId: String,
@@ -115,12 +133,24 @@ object DataModelTreeOps {
       parent.copy(children = parent.children + child)
     }
 
+  fun addChildren(
+    nodes: List<RobloxInstance>,
+    parentId: String,
+    childrenToAdd: List<RobloxInstance>,
+  ): List<RobloxInstance> =
+    updateNode(nodes, parentId) { parent ->
+      parent.copy(children = parent.children + childrenToAdd)
+    }
+
   fun removeNode(nodes: List<RobloxInstance>, targetId: String): List<RobloxInstance> =
+    removeNodes(nodes, setOf(targetId))
+
+  fun removeNodes(nodes: List<RobloxInstance>, targetIds: Set<String>): List<RobloxInstance> =
     nodes
-      .filterNot { it.id == targetId && !it.isService }
+      .filterNot { it.id in targetIds && !it.isService }
       .map { node ->
         if (node.children.isNotEmpty()) {
-          node.copy(children = removeNode(node.children, targetId))
+          node.copy(children = removeNodes(node.children, targetIds))
         } else {
           node
         }
@@ -149,6 +179,18 @@ object DataModelTreeOps {
       }
     }
     walk(nodes)
+    return ids
+  }
+
+  fun collectSubtreeExpandableIds(node: RobloxInstance): Set<String> {
+    val ids = mutableSetOf<String>()
+    fun walk(item: RobloxInstance) {
+      if (item.children.isNotEmpty()) {
+        ids.add(item.id)
+        item.children.forEach(::walk)
+      }
+    }
+    walk(node)
     return ids
   }
 }
