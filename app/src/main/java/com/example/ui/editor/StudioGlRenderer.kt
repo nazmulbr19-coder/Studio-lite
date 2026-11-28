@@ -8,6 +8,7 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import com.example.engine.CsgGeometryOps
 import com.example.engine.DataModelTreeOps
 import com.example.engine.PartType
 import com.example.engine.RobloxInstance
@@ -121,7 +122,8 @@ class StudioGlRenderer(
     val uAlpha = GLES30.glGetUniformLocation(partProgram, "uAlpha")
     val uReflectance = GLES30.glGetUniformLocation(partProgram, "uReflectance")
     val uMaterialCode = GLES30.glGetUniformLocation(partProgram, "uMaterialCode")
-    val uSurfacesTopBot = GLES30.glGetUniformLocation(partProgram, "uSurfacesTopBot")
+    val uSurfacesYFB = GLES30.glGetUniformLocation(partProgram, "uSurfacesYFB")
+    val uSurfacesBLR = GLES30.glGetUniformLocation(partProgram, "uSurfacesBLR")
     val uFlags = GLES30.glGetUniformLocation(partProgram, "uFlags")
     val uCamPos = GLES30.glGetUniformLocation(partProgram, "uCamPos")
     val uSunDir = GLES30.glGetUniformLocation(partProgram, "uSunDir")
@@ -162,7 +164,8 @@ class StudioGlRenderer(
         uAlpha = uAlpha,
         uReflectance = uReflectance,
         uMaterialCode = uMaterialCode,
-        uSurfacesTopBot = uSurfacesTopBot,
+        uSurfacesYFB = uSurfacesYFB,
+        uSurfacesBLR = uSurfacesBLR,
         uFlags = uFlags,
         shadowMatrix = null,
       )
@@ -192,7 +195,8 @@ class StudioGlRenderer(
           uAlpha = uAlpha,
           uReflectance = uReflectance,
           uMaterialCode = uMaterialCode,
-          uSurfacesTopBot = uSurfacesTopBot,
+          uSurfacesYFB = uSurfacesYFB,
+          uSurfacesBLR = uSurfacesBLR,
           uFlags = uFlags,
           shadowMatrix = shadowMat,
         )
@@ -217,7 +221,8 @@ class StudioGlRenderer(
           uAlpha = uAlpha,
           uReflectance = uReflectance,
           uMaterialCode = uMaterialCode,
-          uSurfacesTopBot = uSurfacesTopBot,
+          uSurfacesYFB = uSurfacesYFB,
+          uSurfacesBLR = uSurfacesBLR,
           uFlags = uFlags,
           shadowMatrix = null,
         )
@@ -265,7 +270,8 @@ class StudioGlRenderer(
     uAlpha: Int,
     uReflectance: Int,
     uMaterialCode: Int,
-    uSurfacesTopBot: Int,
+    uSurfacesYFB: Int,
+    uSurfacesBLR: Int,
     uFlags: Int,
     shadowMatrix: FloatArray?,
   ) {
@@ -286,7 +292,8 @@ class StudioGlRenderer(
     GLES30.glUniform1f(uAlpha, (1f - part.transparency).coerceIn(0.02f, 1f))
     GLES30.glUniform1f(uReflectance, part.reflectance.coerceIn(0f, 1f))
     GLES30.glUniform1i(uMaterialCode, materialCode(part.material))
-    GLES30.glUniform2i(uSurfacesTopBot, surfaceCode(part.topSurface), surfaceCode(part.bottomSurface))
+    GLES30.glUniform3i(uSurfacesYFB, surfaceCode(part.topSurface), surfaceCode(part.bottomSurface), surfaceCode(part.frontSurface))
+    GLES30.glUniform3i(uSurfacesBLR, surfaceCode(part.backSurface), surfaceCode(part.leftSurface), surfaceCode(part.rightSurface))
 
     val hasTextureGrid = part.children.any { it.className == "Texture" } || (part.name == "Baseplate" && part.size.x >= 500f && part.topSurface != SurfaceType.Studs)
     val hasSpawnDecal = part.className == "SpawnLocation" || part.children.any { it.className == "Decal" && (it.attributes["Texture"] ?: "").contains("SpawnLocation", true) }
@@ -340,12 +347,19 @@ class StudioGlRenderer(
       RobloxMaterial.SmoothPlastic -> 1
       RobloxMaterial.Neon -> 2
       RobloxMaterial.Wood, RobloxMaterial.WoodPlanks, RobloxMaterial.Planks -> 3
-      RobloxMaterial.Marble, RobloxMaterial.Granite -> 4
-      RobloxMaterial.Concrete, RobloxMaterial.Slate, RobloxMaterial.SmoothSlate, RobloxMaterial.Asphalt, RobloxMaterial.Rock, RobloxMaterial.Cobblestone -> 5
-      RobloxMaterial.Metal, RobloxMaterial.DiamondPlate, RobloxMaterial.Foil, RobloxMaterial.CorrodedMetal -> 6
-      RobloxMaterial.Brick, RobloxMaterial.Masonry -> 7
+      RobloxMaterial.Marble, RobloxMaterial.Granite, RobloxMaterial.Limestone -> 4
+      RobloxMaterial.Concrete, RobloxMaterial.Slate, RobloxMaterial.SmoothSlate, RobloxMaterial.Asphalt, RobloxMaterial.Rock, RobloxMaterial.Basalt, RobloxMaterial.Pavement, RobloxMaterial.Clay -> 5
+      RobloxMaterial.Metal, RobloxMaterial.DiamondPlate, RobloxMaterial.Foil -> 6
+      RobloxMaterial.Brick, RobloxMaterial.Masonry, RobloxMaterial.RoofingShingles, RobloxMaterial.CeramicTiles -> 7
       RobloxMaterial.Grass, RobloxMaterial.LeafyGrass -> 8
-      RobloxMaterial.Glass, RobloxMaterial.Ice, RobloxMaterial.ForceField -> 9
+      RobloxMaterial.Glass, RobloxMaterial.Ice, RobloxMaterial.Glacier -> 9
+      RobloxMaterial.Sand, RobloxMaterial.Ground, RobloxMaterial.Salt, RobloxMaterial.Sandstone, RobloxMaterial.Mud -> 10
+      RobloxMaterial.Fabric, RobloxMaterial.Carpet, RobloxMaterial.Cardboard -> 11
+      RobloxMaterial.CrackedLava -> 12
+      RobloxMaterial.Cobblestone, RobloxMaterial.Pebble -> 13
+      RobloxMaterial.CorrodedMetal, RobloxMaterial.Rust -> 14
+      RobloxMaterial.ForceField -> 15
+      RobloxMaterial.Snow -> 16
       else -> 0 // Plastic / matte
     }
 
@@ -355,6 +369,8 @@ class StudioGlRenderer(
       SurfaceType.Inlet -> 2
       SurfaceType.Universal -> 3
       SurfaceType.Weld, SurfaceType.Glue -> 4
+      SurfaceType.Hinge -> 5
+      SurfaceType.Motor -> 6
       else -> 0
     }
 
@@ -678,8 +694,12 @@ class StudioGlRenderer(
       val clock = lighting?.attributes?.get("ClockTime")?.toFloatOrNull() ?: 14.5f
       val brightness = lighting?.attributes?.get("Brightness")?.toFloatOrNull() ?: 3f
       val globalShadows = lighting?.attributes?.get("GlobalShadows")?.toBooleanStrictOrNull() ?: true
+      val expandedParts =
+        DataModelTreeOps.collectAllParts(services).flatMap { part ->
+          CsgGeometryOps.expandForRender(part)
+        }
       return GlSceneSnapshot(
-        parts = DataModelTreeOps.collectAllParts(services),
+        parts = expandedParts,
         camera = camera,
         showShadows = showShadows,
         clockTime = clock,
@@ -783,7 +803,8 @@ uniform vec3 uColor;
 uniform float uAlpha;
 uniform float uReflectance;
 uniform int uMaterialCode;
-uniform ivec2 uSurfacesTopBot;
+uniform ivec3 uSurfacesYFB; // Top, Bottom, Front
+uniform ivec3 uSurfacesBLR; // Back, Left, Right
 uniform ivec3 uFlags; // x: BaseplateGrid, y: SpawnDecal, z: Truss
 uniform vec3 uCamPos;
 uniform vec3 uSunDir;
@@ -831,6 +852,7 @@ void main() {
   float specPower = 36.0;
   float specStrength = 0.28;
   float emissive = 0.0;
+  float outAlpha = uAlpha;
 
   // Material procedural shading
   if (uMaterialCode == 1) { // SmoothPlastic
@@ -857,20 +879,49 @@ void main() {
     albedo *= mix(0.92, 1.10, sheen);
     specPower = 90.0;
     specStrength = 0.72;
-  } else if (uMaterialCode == 7) { // Brick
+  } else if (uMaterialCode == 7) { // Brick / Masonry / Tiles
     float row = floor(studUv.y * 1.4);
     float bx = fract(studUv.x * 0.7 + mod(row, 2.0) * 0.5);
     float by = fract(studUv.y * 1.4);
     float mortar = step(0.07, bx) * step(0.11, by);
     albedo = mix(albedo * 0.65, albedo, mortar);
     specStrength = 0.10;
-  } else if (uMaterialCode == 8) { // Grass
+  } else if (uMaterialCode == 8) { // Grass / LeafyGrass
     float g = noise2(studUv * 6.0);
     albedo *= mix(0.80, 1.12, g);
     specStrength = 0.05;
-  } else if (uMaterialCode == 9) { // Glass / Ice / ForceField
+  } else if (uMaterialCode == 9) { // Glass / Ice / Glacier
     specPower = 110.0;
     specStrength = 0.85;
+  } else if (uMaterialCode == 10) { // Sand / Ground / Sandstone
+    float grain = noise2(studUv * 14.0);
+    albedo *= mix(0.88, 1.10, grain);
+    specStrength = 0.04;
+  } else if (uMaterialCode == 11) { // Fabric / Carpet / Cardboard
+    float weave = sin(studUv.x * 16.0) * sin(studUv.y * 16.0) * 0.5 + 0.5;
+    albedo *= mix(0.86, 1.06, weave);
+    specStrength = 0.03;
+  } else if (uMaterialCode == 12) { // CrackedLava
+    float crack = abs(noise2(studUv * 2.5) - 0.5);
+    float glowMask = 1.0 - smoothstep(0.03, 0.11, crack);
+    albedo = mix(albedo * 0.25, vec3(1.0, 0.35, 0.05), glowMask);
+    emissive = glowMask * 0.95;
+  } else if (uMaterialCode == 13) { // Cobblestone / Pebble
+    float cell = noise2(floor(studUv * 2.5) * 3.7);
+    albedo *= mix(0.75, 1.12, cell);
+    specStrength = 0.12;
+  } else if (uMaterialCode == 14) { // CorrodedMetal / Rust
+    float rust = noise2(studUv * 2.8);
+    albedo = mix(albedo, vec3(0.55, 0.28, 0.14), smoothstep(0.45, 0.80, rust) * 0.65);
+    specStrength = 0.25;
+  } else if (uMaterialCode == 15) { // ForceField
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.0);
+    emissive = 0.45 + fresnel * 0.75;
+    outAlpha = clamp(outAlpha * (0.35 + fresnel * 0.65), 0.15, 0.95);
+  } else if (uMaterialCode == 16) { // Snow
+    float sparkle = step(0.92, hash2(floor(studUv * 10.0)));
+    albedo = mix(albedo * 1.04, vec3(1.0), 0.25 + sparkle * 0.4);
+    specStrength = 0.32;
   }
 
   // Roblox Baseplate 8-stud & 1-stud grid Texture
@@ -885,25 +936,57 @@ void main() {
     albedo = mix(albedo, albedo * 0.64, majorLine * 0.82);
   }
 
-  // SurfaceType (Studs / Inlet / Universal / Weld)
+  // All 6-face SurfaceType resolution (Top, Bottom, Front(+Z), Back(-Z), Left(-X), Right(+X))
   int surf = 0;
-  if (vLocalNormal.y > 0.7) surf = uSurfacesTopBot.x;
-  else if (vLocalNormal.y < -0.7) surf = uSurfacesTopBot.y;
+  vec3 an = abs(vLocalNormal);
+  if (an.y >= an.x && an.y >= an.z) {
+    surf = (vLocalNormal.y > 0.0) ? uSurfacesYFB.x : uSurfacesYFB.y;
+  } else if (an.z >= an.x && an.z >= an.y) {
+    surf = (vLocalNormal.z > 0.0) ? uSurfacesYFB.z : uSurfacesBLR.x;
+  } else {
+    surf = (vLocalNormal.x < 0.0) ? uSurfacesBLR.y : uSurfacesBLR.z;
+  }
 
-  if (surf == 1 || surf == 3) { // Studs / Universal
+  if (surf == 1) { // Studs
     vec2 f = fract(studUv) - 0.5;
     float d = length(f);
-    float studRim = smoothstep(0.27, 0.24, d) - smoothstep(0.24, 0.19, d);
+    float studRim = smoothstep(0.28, 0.24, d) - smoothstep(0.24, 0.19, d);
     float studTop = smoothstep(0.24, 0.20, d);
-    albedo *= 1.0 + studTop * 0.09 - studRim * 0.18;
+    albedo *= 1.0 + studTop * 0.11 - studRim * 0.22;
   } else if (surf == 2) { // Inlet
     vec2 f = abs(fract(studUv) - 0.5);
     float boxD = max(f.x, f.y);
-    float hole = smoothstep(0.28, 0.24, boxD);
-    albedo *= 1.0 - hole * 0.20;
-  } else if (surf == 4) { // Weld / Glue
-    float hatch = step(0.86, fract(studUv.x + studUv.y));
-    albedo *= 1.0 - hatch * 0.14;
+    float hole = smoothstep(0.29, 0.24, boxD);
+    albedo *= 1.0 - hole * 0.24;
+  } else if (surf == 3) { // Universal (alternating stud & inlet)
+    float checker = mod(floor(studUv.x) + floor(studUv.y), 2.0);
+    if (checker < 0.5) {
+      vec2 f = fract(studUv) - 0.5;
+      float d = length(f);
+      float studTop = smoothstep(0.24, 0.20, d);
+      albedo *= 1.0 + studTop * 0.12;
+    } else {
+      vec2 f = abs(fract(studUv) - 0.5);
+      float hole = smoothstep(0.28, 0.24, max(f.x, f.y));
+      albedo *= 1.0 - hole * 0.22;
+    }
+  } else if (surf == 4) { // Weld / Glue ("X" hatching)
+    vec2 f = fract(studUv) - 0.5;
+    float d1 = abs(f.x - f.y);
+    float d2 = abs(f.x + f.y);
+    float crossMask = 1.0 - step(0.08, min(d1, d2));
+    albedo = mix(albedo, albedo * 0.62, crossMask * 0.65);
+  } else if (surf == 5) { // Hinge (yellow cylindrical indicator at face center)
+    float dCenter = length(vUv - 0.5);
+    if (dCenter < 0.22) {
+      albedo = mix(vec3(0.95, 0.80, 0.14), vec3(0.65, 0.50, 0.05), smoothstep(0.14, 0.22, dCenter));
+    }
+  } else if (surf == 6) { // Motor (grey ring & inner shaft indicator at face center)
+    float dCenter = length(vUv - 0.5);
+    if (dCenter < 0.26) {
+      if (dCenter > 0.15) albedo = vec3(0.66, 0.69, 0.74);
+      else albedo = vec3(0.32, 0.35, 0.40);
+    }
   }
 
   // TrussPart visual lattice beams
@@ -949,7 +1032,7 @@ void main() {
   vec3 fogColor = mix(vec3(0.11, 0.16, 0.28), vec3(0.72, 0.84, 0.96), dayFactor);
   vec3 finalRgb = mix(lit, fogColor, fogFactor);
 
-  fragColor = vec4(clamp(finalRgb, 0.0, 1.0), uAlpha);
+  fragColor = vec4(clamp(finalRgb, 0.0, 1.0), outAlpha);
 }
 """
   }

@@ -168,9 +168,11 @@ fun StudioRibbonBar(
   onUpdateMoveSnapStuds: (Float) -> Unit,
   onToggleCollisions: () -> Unit,
   onOpenColorPicker: () -> Unit,
-  onApplyMaterial: (RobloxMaterial) -> Unit,
+  onOpenMaterialPicker: () -> Unit,
   onOpenSurfacePicker: () -> Unit,
   onCsgOperation: (String) -> Unit,
+  onCreateConstraint: (String) -> Unit,
+  onInsertAttachmentOrParticle: (String) -> Unit,
   onOpenRigBuilder: () -> Unit,
   onOpenAnimationEditor: () -> Unit,
   onOpenAccessoryFitting: () -> Unit,
@@ -185,7 +187,6 @@ fun StudioRibbonBar(
   onTogglePlaytest: (Boolean) -> Unit,
 ) {
   var showFileMenu by remember { mutableStateOf(false) }
-  var showMaterialMenu by remember { mutableStateOf(false) }
 
   Column(
     modifier = Modifier.fillMaxWidth().background(StudioSurface).border(0.5.dp, StudioDivider)
@@ -492,29 +493,16 @@ fun StudioRibbonBar(
             RibbonToolButton("Truss", Icons.Default.GridOn) { onInsertPart("TrussPart", null) }
             RibbonToolButton("Spawn", Icons.Default.Apps) { onInsertPart("SpawnLocation", null) }
             RibbonToolButton("Color", Icons.Default.Palette) { onOpenColorPicker() }
-            Box {
-              RibbonToolButton("Material", Icons.Default.Tune) { showMaterialMenu = true }
-              DropdownMenu(expanded = showMaterialMenu, onDismissRequest = { showMaterialMenu = false }) {
-                RobloxMaterial.partMaterials.take(20).forEach { mat ->
-                  DropdownMenuItem(
-                    text = { Text(mat.displayName) },
-                    onClick = {
-                      showMaterialMenu = false
-                      onApplyMaterial(mat)
-                    },
-                  )
-                }
-              }
-            }
+            RibbonToolButton("Material", Icons.Default.Tune) { onOpenMaterialPicker() }
             RibbonToolButton("Surface", Icons.Default.GridOn) { onOpenSurfacePicker() }
             RibbonToolButton("Union", Icons.Default.MergeType) { onCsgOperation("Union") }
             RibbonToolButton("Intersect", Icons.Default.Layers) { onCsgOperation("Intersect") }
             RibbonToolButton("Negate", Icons.Default.VisibilityOff) { onCsgOperation("Negate") }
             RibbonToolButton("Separate", Icons.Default.OpenWith) { onCsgOperation("Separate") }
-            RibbonToolButton("Weld", Icons.Default.Link) { onInsertPart("WeldConstraint", null) }
-            RibbonToolButton("No Collision", Icons.Default.LinkOff) { onInsertPart("NoCollisionConstraint", null) }
-            RibbonToolButton("Attachment", Icons.Default.AddBox) { onInsertPart("Attachment", null) }
-            RibbonToolButton("Particle", Icons.Default.AutoAwesome) { onInsertPart("ParticleEmitter", null) }
+            RibbonToolButton("Weld", Icons.Default.Link) { onCreateConstraint("WeldConstraint") }
+            RibbonToolButton("No Collision", Icons.Default.LinkOff) { onCreateConstraint("NoCollisionConstraint") }
+            RibbonToolButton("Attachment", Icons.Default.AddBox) { onInsertAttachmentOrParticle("Attachment") }
+            RibbonToolButton("Particle", Icons.Default.AutoAwesome) { onInsertAttachmentOrParticle("ParticleEmitter") }
           }
 
           StudioRibbonTab.Avatar -> {
@@ -1010,40 +998,147 @@ fun RenameObjectDialog(
 }
 
 @Composable
-fun SurfacePickerDialog(
-  onApply: (NormalId?, SurfaceType) -> Unit,
+fun MaterialPickerDialog(
+  initialMaterial: RobloxMaterial,
+  onSelect: (RobloxMaterial) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var selectedFace by remember { mutableStateOf<NormalId?>(null) }
-  val faces: List<Pair<String, NormalId?>> =
-    listOf("All faces" to null) + NormalId.entries.map { it.displayName to it }
+  var query by remember { mutableStateOf("") }
+  val filtered =
+    remember(query) {
+      val q = query.trim()
+      if (q.isEmpty()) RobloxMaterial.partMaterials
+      else RobloxMaterial.partMaterials.filter { it.displayName.contains(q, ignoreCase = true) }
+    }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = StudioSurface,
-    title = { Text("Surface - which face?", color = StudioTextPrimary) },
+    title = { Text("Select Material", color = StudioTextPrimary) },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          faces.forEach { (label, face) ->
-            val selected = selectedFace == face
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = query,
+          onValueChange = { query = it },
+          placeholder = { Text("Search Enum.Material...") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("material_picker_search"),
+        )
+        LazyColumn(modifier = Modifier.height(290.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          items(filtered, key = { it.value }) { mat ->
+            val selected = mat == initialMaterial
             Surface(
-              onClick = { selectedFace = face },
-              color = if (selected) StudioBluePrimary else StudioSurfaceVariant,
+              onClick = {
+                onSelect(mat)
+                onDismiss()
+              },
+              color = if (selected) StudioBluePrimary.copy(alpha = 0.25f) else StudioSurfaceVariant,
+              shape = RoundedCornerShape(7.dp),
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .border(
+                    1.dp,
+                    if (selected) StudioBlueBright else StudioDivider,
+                    RoundedCornerShape(7.dp),
+                  )
+                  .testTag("material_option_${mat.name.lowercase()}"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = mat.displayName,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = if (selected) Color.White else StudioTextPrimary,
+                )
+                Text(
+                  text = "Roughness ${mat.roughness}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioTextMuted,
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {},
+    dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL") } },
+  )
+}
+
+@Composable
+fun SurfacePickerDialog(
+  onApply: (NormalId?, SurfaceType) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var isStepTwo by remember { mutableStateOf(false) }
+  var selectedFace by remember { mutableStateOf<NormalId?>(null) }
+
+  val faceChoices: List<Pair<String, NormalId?>> =
+    listOf(
+      "All faces" to null,
+      "Top" to NormalId.Top,
+      "Bottom" to NormalId.Bottom,
+      "Front" to NormalId.Front,
+      "Back" to NormalId.Back,
+      "Left" to NormalId.Left,
+      "Right" to NormalId.Right,
+    )
+  val orderedSurfaceTypes =
+    listOf(
+      SurfaceType.Smooth,
+      SurfaceType.Glue,
+      SurfaceType.Weld,
+      SurfaceType.Studs,
+      SurfaceType.Inlet,
+      SurfaceType.Universal,
+      SurfaceType.Hinge,
+      SurfaceType.Motor,
+    )
+  val faceLabel = selectedFace?.displayName ?: "All faces"
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = StudioSurface,
+    title = {
+      Text(
+        text = if (!isStepTwo) "Surface - which face?" else "$faceLabel surface type",
+        color = StudioTextPrimary,
+      )
+    },
+    text = {
+      if (!isStepTwo) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          faceChoices.forEach { (label, face) ->
+            Surface(
+              onClick = {
+                selectedFace = face
+                isStepTwo = true
+              },
+              color = StudioSurfaceVariant,
               shape = RoundedCornerShape(8.dp),
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .border(0.5.dp, StudioDivider, RoundedCornerShape(8.dp))
+                  .testTag("surface_face_${label.lowercase().replace(" ", "_")}"),
             ) {
               Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (selected) Color.White else StudioTextPrimary,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = StudioTextPrimary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
               )
             }
           }
         }
-        HorizontalDivider(color = StudioDivider)
+      } else {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          SurfaceType.selectableTypes.forEach { st ->
+          orderedSurfaceTypes.forEach { st ->
             Surface(
               onClick = {
                 onApply(selectedFace, st)
@@ -1051,7 +1146,11 @@ fun SurfacePickerDialog(
               },
               color = StudioSurfaceVariant,
               shape = RoundedCornerShape(8.dp),
-              modifier = Modifier.fillMaxWidth(),
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .border(0.5.dp, StudioDivider, RoundedCornerShape(8.dp))
+                  .testTag("surface_type_${st.name.lowercase()}"),
             ) {
               Text(
                 text = st.displayName,
@@ -1064,7 +1163,11 @@ fun SurfacePickerDialog(
         }
       }
     },
-    confirmButton = {},
+    confirmButton = {
+      if (isStepTwo) {
+        TextButton(onClick = { isStepTwo = false }) { Text("Back") }
+      }
+    },
     dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL") } },
   )
 }

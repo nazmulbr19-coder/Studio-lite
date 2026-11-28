@@ -299,6 +299,21 @@ fun PropertiesPanelContent(
             checked = selected.locked,
             onChange = { c -> onUpdateSelected { if (it.isBasePart) it.copy(locked = c) else it } },
           )
+          if (selected.className == "UnionOperation" || selected.className == "IntersectOperation") {
+            val usePartColor = selected.attributes["UsePartColor"]?.toBooleanStrictOrNull() ?: false
+            PropCheckboxRow(
+              label = "UsePartColor",
+              checked = usePartColor,
+              onChange = { c ->
+                onUpdateSelected {
+                  if (it.className == "UnionOperation" || it.className == "IntersectOperation") {
+                    it.copy(attributes = it.attributes + ("UsePartColor" to c.toString()))
+                  } else it
+                }
+              },
+            )
+            PropStaticRow("CSGSourceCount", selected.attributes["CSGSourceCount"] ?: selected.children.size.toString())
+          }
         }
       }
 
@@ -447,28 +462,110 @@ fun PropertiesPanelContent(
         }
       }
 
+      if ((selected.className == "WeldConstraint" || selected.className == "NoCollisionConstraint") &&
+        matches("Constraint", "Enabled", "Part0", "Part1")
+      ) {
+        CollapsiblePropertySection("Constraint") {
+          val enabled = selected.attributes["Enabled"]?.toBooleanStrictOrNull() ?: true
+          PropCheckboxRow("Enabled", enabled) { c ->
+            onUpdateSelected { it.copy(attributes = it.attributes + ("Enabled" to c.toString())) }
+          }
+          PropTextRow("Part0", selected.attributes["Part0"] ?: "") { txt ->
+            onUpdateSelected { it.copy(attributes = it.attributes + ("Part0" to txt) - "Part0Id") }
+          }
+          PropTextRow("Part1", selected.attributes["Part1"] ?: "") { txt ->
+            onUpdateSelected { it.copy(attributes = it.attributes + ("Part1" to txt) - "Part1Id") }
+          }
+        }
+      }
+
       if (isUiClass && matches("UI", "Text", "Layout", "Visible", "Enabled", "Size", "Position", "Font")) {
         CollapsiblePropertySection("UI & Layout") {
           selected.attributes.filterKeys { it != "Archivable" }.forEach { (k, v) ->
-            if (k == "Font") {
-              PropDropdownRow(
-                label = "Font",
-                selectedLabel = v,
-                options = listOf("SourceSans", "SourceSansBold", "GothamMedium", "GothamBold", "Roboto", "RobotoMono", "Nunito", "FredokaOne", "Code"),
-                itemLabel = { it },
-                onSelect = { f -> onUpdateSelected { it.copy(attributes = it.attributes + ("Font" to f)) } },
-              )
-            } else {
-              AttributeAutoEditorRow(k, v, onUpdateSelected)
+            when (k) {
+              "Font" -> {
+                PropDropdownRow(
+                  label = "Font",
+                  selectedLabel = v,
+                  options = listOf("SourceSans", "SourceSansBold", "GothamMedium", "GothamBold", "Roboto", "RobotoMono", "Nunito", "FredokaOne", "Code"),
+                  itemLabel = { it },
+                  onSelect = { f -> onUpdateSelected { it.copy(attributes = it.attributes + ("Font" to f)) } },
+                )
+              }
+              "TextXAlignment" -> {
+                PropDropdownRow(
+                  label = "TextXAlignment",
+                  selectedLabel = v,
+                  options = listOf("Left", "Center", "Right"),
+                  itemLabel = { it },
+                  onSelect = { x -> onUpdateSelected { it.copy(attributes = it.attributes + ("TextXAlignment" to x)) } },
+                )
+              }
+              "TextYAlignment" -> {
+                PropDropdownRow(
+                  label = "TextYAlignment",
+                  selectedLabel = v,
+                  options = listOf("Top", "Center", "Bottom"),
+                  itemLabel = { it },
+                  onSelect = { y -> onUpdateSelected { it.copy(attributes = it.attributes + ("TextYAlignment" to y)) } },
+                )
+              }
+              "ScrollingDirection" -> {
+                PropDropdownRow(
+                  label = "ScrollingDirection",
+                  selectedLabel = v,
+                  options = listOf("X", "Y", "XY"),
+                  itemLabel = { it },
+                  onSelect = { d -> onUpdateSelected { it.copy(attributes = it.attributes + ("ScrollingDirection" to d)) } },
+                )
+              }
+              "ApplyStrokeMode" -> {
+                PropDropdownRow(
+                  label = "ApplyStrokeMode",
+                  selectedLabel = v,
+                  options = listOf("Contextual", "Border"),
+                  itemLabel = { it },
+                  onSelect = { m -> onUpdateSelected { it.copy(attributes = it.attributes + ("ApplyStrokeMode" to m)) } },
+                )
+              }
+              else -> AttributeAutoEditorRow(k, v, onUpdateSelected)
             }
           }
         }
       }
 
+      val isConstraintClass =
+        selected.className == "WeldConstraint" || selected.className == "NoCollisionConstraint"
       val handledKeys =
-        setOf("Archivable", "TeamColor", "Neutral", "Duration", "AllowTeamChangeOnTouch", "AutoAssignable", "Brightness", "ClockTime", "GlobalShadows", "Technology", "Face", "Texture", "StudsPerTileU", "StudsPerTileV", "Disabled", "RunContext", "Source")
+        setOf(
+          "Archivable",
+          "TeamColor",
+          "Neutral",
+          "Duration",
+          "AllowTeamChangeOnTouch",
+          "AutoAssignable",
+          "Brightness",
+          "ClockTime",
+          "GlobalShadows",
+          "Technology",
+          "Face",
+          "Texture",
+          "StudsPerTileU",
+          "StudsPerTileV",
+          "Disabled",
+          "RunContext",
+          "Source",
+          "CsgFragments",
+          "CSGSourceCount",
+          "UsePartColor",
+          "OriginalClassName",
+          "OriginalTransparency",
+          "OriginalColor",
+          "Part0Id",
+          "Part1Id",
+        )
       val extraAttrs =
-        if (isUiClass || isLightingClass) emptyMap()
+        if (isUiClass || isLightingClass || isConstraintClass) emptyMap()
         else selected.attributes.filterKeys { it !in handledKeys && (q.isEmpty() || it.contains(q, true)) }
       if (extraAttrs.isNotEmpty() && matches("Attributes", *extraAttrs.keys.toTypedArray())) {
         CollapsiblePropertySection("Properties & Attributes") {

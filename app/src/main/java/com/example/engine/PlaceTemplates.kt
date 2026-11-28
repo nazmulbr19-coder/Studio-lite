@@ -426,9 +426,13 @@ object PlaceTemplates {
           attributes = mapOf(
             "Visible" to "true",
             "Size" to "{0, 200}, {0, 120}",
-            "Position" to "{0.5, -100}, {0.5, -60}",
+            "Position" to "{0.5, 0}, {0.5, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "false",
             "BackgroundColor3" to "255, 255, 255",
             "BackgroundTransparency" to "0",
+            "BorderSizePixel" to "0",
           ),
         )
       "TextLabel" ->
@@ -438,10 +442,17 @@ object PlaceTemplates {
           attributes = mapOf(
             "Visible" to "true",
             "Text" to "Label",
-            "TextSize" to "14",
+            "TextSize" to "16",
             "Font" to "SourceSans",
             "TextColor3" to "0, 0, 0",
+            "TextXAlignment" to "Center",
+            "TextYAlignment" to "Center",
             "Size" to "{0, 200}, {0, 50}",
+            "Position" to "{0.5, 0}, {0.35, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "false",
+            "BackgroundColor3" to "255, 255, 255",
             "BackgroundTransparency" to "0",
           ),
         )
@@ -452,10 +463,18 @@ object PlaceTemplates {
           attributes = mapOf(
             "Visible" to "true",
             "Text" to "Button",
-            "TextSize" to "14",
-            "Font" to "SourceSans",
-            "TextColor3" to "0, 0, 0",
+            "TextSize" to "16",
+            "Font" to "SourceSansBold",
+            "TextColor3" to "255, 255, 255",
+            "TextXAlignment" to "Center",
+            "TextYAlignment" to "Center",
             "Size" to "{0, 180}, {0, 48}",
+            "Position" to "{0.5, 0}, {0.5, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "false",
+            "BackgroundColor3" to "59, 130, 246",
+            "BackgroundTransparency" to "0",
           ),
         )
       "TextBox" ->
@@ -468,7 +487,16 @@ object PlaceTemplates {
             "PlaceholderText" to "Enter text...",
             "TextSize" to "14",
             "Font" to "SourceSans",
+            "TextColor3" to "17, 24, 39",
+            "TextXAlignment" to "Left",
+            "TextYAlignment" to "Center",
             "Size" to "{0, 200}, {0, 44}",
+            "Position" to "{0.5, 0}, {0.65, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "false",
+            "BackgroundColor3" to "243, 244, 246",
+            "BackgroundTransparency" to "0",
           ),
         )
       "ImageLabel" ->
@@ -478,7 +506,15 @@ object PlaceTemplates {
           attributes = mapOf(
             "Visible" to "true",
             "Image" to "rbxasset://textures/ui/GuiImagePlaceholder.png",
+            "ImageColor3" to "255, 255, 255",
+            "ImageTransparency" to "0",
             "Size" to "{0, 100}, {0, 100}",
+            "Position" to "{0.5, 0}, {0.5, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "false",
+            "BackgroundColor3" to "255, 255, 255",
+            "BackgroundTransparency" to "0",
           ),
         )
       "ImageButton" ->
@@ -488,38 +524,69 @@ object PlaceTemplates {
           attributes = mapOf(
             "Visible" to "true",
             "Image" to "rbxasset://textures/ui/GuiImagePlaceholder.png",
+            "ImageColor3" to "255, 255, 255",
+            "ImageTransparency" to "0",
             "Size" to "{0, 100}, {0, 100}",
+            "Position" to "{0.5, 0}, {0.5, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "false",
+            "BackgroundColor3" to "255, 255, 255",
+            "BackgroundTransparency" to "0",
           ),
         )
       "ScrollingFrame" ->
         RobloxInstance(
           className = "ScrollingFrame",
           name = "ScrollingFrame",
-          attributes = mapOf("Visible" to "true", "Size" to "{0, 220}, {0, 180}", "CanvasSize" to "{0, 0}, {2, 0}"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "Size" to "{0, 220}, {0, 180}",
+            "Position" to "{0.5, 0}, {0.5, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "true",
+            "CanvasSize" to "{0, 0}, {2, 0}",
+            "ScrollingDirection" to "Y",
+            "ScrollBarThickness" to "8",
+            "BackgroundColor3" to "245, 245, 245",
+            "BackgroundTransparency" to "0",
+          ),
         )
       "CanvasGroup" ->
         RobloxInstance(
           className = "CanvasGroup",
           name = "CanvasGroup",
-          attributes = mapOf("Visible" to "true", "GroupTransparency" to "0", "Size" to "{0, 200}, {0, 120}"),
+          attributes = mapOf(
+            "Visible" to "true",
+            "GroupTransparency" to "0",
+            "GroupColor3" to "255, 255, 255",
+            "Size" to "{0, 200}, {0, 120}",
+            "Position" to "{0.5, 0}, {0.5, 0}",
+            "AnchorPoint" to "0.5, 0.5",
+            "ZIndex" to "1",
+            "ClipsDescendants" to "true",
+            "BackgroundColor3" to "255, 255, 255",
+            "BackgroundTransparency" to "0",
+          ),
         )
       "UICorner" ->
         RobloxInstance(
           className = "UICorner",
           name = "UICorner",
-          attributes = mapOf("CornerRadius" to "0, 8"),
+          attributes = mapOf("CornerRadius" to "0, 10"),
         )
       "UIStroke" ->
         RobloxInstance(
           className = "UIStroke",
           name = "UIStroke",
-          attributes = mapOf("Thickness" to "2", "Enabled" to "true", "Transparency" to "0"),
+          attributes = mapOf("Thickness" to "2", "Color" to "0, 0, 0", "Enabled" to "true", "Transparency" to "0", "ApplyStrokeMode" to "Contextual"),
         )
       "UIGradient" ->
         RobloxInstance(
           className = "UIGradient",
           name = "UIGradient",
-          attributes = mapOf("Enabled" to "true", "Rotation" to "0"),
+          attributes = mapOf("Color" to "59, 130, 246 -> 139, 92, 246", "Enabled" to "true", "Rotation" to "0"),
         )
       "UIPadding" ->
         RobloxInstance(
@@ -539,12 +606,30 @@ object PlaceTemplates {
           name = "UIGridLayout",
           attributes = mapOf("CellSize" to "{0, 100}, {0, 100}", "CellPadding" to "{0, 5}, {0, 5}"),
         )
-      "Attachment" -> RobloxInstance(className = "Attachment", name = "Attachment", attributes = mapOf("Visible" to "false"))
+      "Attachment" ->
+        RobloxInstance(
+          className = "Attachment",
+          name = "Attachment",
+          position = Vector3.Zero,
+          attributes = mapOf("Visible" to "true", "Position" to "0, 0, 0"),
+        )
       "ParticleEmitter" ->
         RobloxInstance(
           className = "ParticleEmitter",
           name = "ParticleEmitter",
-          attributes = mapOf("Enabled" to "true", "Rate" to "20", "Lifetime" to "5, 10", "Speed" to "5, 5"),
+          color = Color3.fromRgb(255, 224, 130),
+          attributes = mapOf(
+            "Enabled" to "true",
+            "Rate" to "20",
+            "Lifetime" to "2, 4",
+            "Speed" to "5, 8",
+            "Size" to "0.7",
+            "Transparency" to "0",
+            "EmissionDirection" to "Top",
+            "Shape" to "Box",
+            "Acceleration" to "0, 0, 0",
+            "Drag" to "0",
+          ),
         )
       "PointLight" ->
         RobloxInstance(
@@ -571,9 +656,9 @@ object PlaceTemplates {
           attributes = mapOf("Enabled" to "true", "FillTransparency" to "0.5", "OutlineTransparency" to "0"),
         )
       "WeldConstraint" ->
-        RobloxInstance(className = "WeldConstraint", name = "WeldConstraint", attributes = mapOf("Enabled" to "true"))
+        RobloxInstance(className = "WeldConstraint", name = "WeldConstraint", attributes = mapOf("Enabled" to "true", "Part0" to "", "Part1" to ""))
       "NoCollisionConstraint" ->
-        RobloxInstance(className = "NoCollisionConstraint", name = "NoCollisionConstraint", attributes = mapOf("Enabled" to "true"))
+        RobloxInstance(className = "NoCollisionConstraint", name = "NoCollisionConstraint", attributes = mapOf("Enabled" to "true", "Part0" to "", "Part1" to ""))
       "HingeConstraint" ->
         RobloxInstance(className = "HingeConstraint", name = "HingeConstraint", attributes = mapOf("Enabled" to "true"))
       "RopeConstraint" ->

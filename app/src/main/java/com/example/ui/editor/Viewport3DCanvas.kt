@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,11 +78,13 @@ import com.example.viewmodel.CameraState
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.delay
 
 private sealed interface ActiveGizmoHandle {
@@ -92,6 +96,43 @@ private val AXIS_COLOR_X = Color(0xFFEF4444)
 private val AXIS_COLOR_Y = Color(0xFF22C55E)
 private val AXIS_COLOR_Z = Color(0xFF3B82F6)
 private val AXIS_COLOR_ACTIVE = Color(0xFFFACC15)
+
+private data class WorldAttachmentMarker(
+  val instance: RobloxInstance,
+  val worldPos: Vector3,
+  val basis: Basis3D,
+  val isSelected: Boolean,
+)
+
+private data class ConstraintLink(
+  val constraint: RobloxInstance,
+  val part0: RobloxInstance,
+  val part1: RobloxInstance,
+  val isWeld: Boolean,
+)
+
+private data class ActiveEmitterSource(
+  val emitter: RobloxInstance,
+  val worldOrigin: Vector3,
+  val basis: Basis3D,
+  val emitterHalfSize: Vector3,
+)
+
+private data class LiveParticle(
+  var x: Float,
+  var y: Float,
+  var z: Float,
+  var vx: Float,
+  var vy: Float,
+  var vz: Float,
+  var age: Float,
+  val maxLife: Float,
+  val size: Float,
+  val color: Color,
+  val baseAlpha: Float,
+  val accel: Vector3,
+  val drag: Float,
+)
 
 @Composable
 fun Viewport3DCanvas(
@@ -112,6 +153,9 @@ fun Viewport3DCanvas(
   onBeginGizmoTransform: () -> Unit,
   onUpdateGizmoTransform: (Map<String, RobloxInstance>) -> Unit,
   onCommitGizmoTransform: (String) -> Unit,
+  onSelectGui: (String) -> Unit = {},
+  onUpdateGuiInstance: (RobloxInstance) -> Unit = {},
+  onPlaytestButtonClick: (RobloxInstance) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
@@ -121,6 +165,7 @@ fun Viewport3DCanvas(
       else listOfNotNull(selectedInstanceId).toSet()
     }
   val allParts = remember(services) { DataModelTreeOps.collectAllParts(services) }
+  val allPartsById = remember(allParts) { allParts.associateBy { it.id } }
 
   val selectedNodes =
     remember(services, effectiveSelectedIds) {
@@ -143,6 +188,116 @@ fun Viewport3DCanvas(
       }
       collected.values.toList()
     }
+
+  val constraintData =
+    remember(services, allParts, allPartsById) {
+      collectConstraintGraph(services, allParts, allPartsById)
+    }
+  val weldAdj = constraintData.first
+  val noCollisionPairs = constraintData.second
+  val constraintLinks = constraintData.third
+
+  val weldedEditableParts =
+    remember(editableParts, weldAdj, allPartsById) {
+      if (editableParts.isEmpty() || weldAdj.isEmpty()) {
+        editableParts
+      } else {
+        val result = linkedMapOf<String, RobloxInstance>()
+        val queue = ArrayDeque<String>()
+        for (p in editableParts) {
+          result[p.id] = p
+          queue.addLast(p.id)
+        }
+        while (queue.isNotEmpty()) {
+          val curId = queue.removeFirst()
+          val neighbors = weldAdj[curId].orEmpty()
+          for (nbId in neighbors) {
+            if (nbId !in result) {
+              val nbPart = allPartsById[nbId]
+              if (nbPart != null && !nbPart.locked) {
+                result[nbId] = nbPart
+                queue.addLast(nbId)
+              }
+            }
+          }
+        }
+        result.values.toList()
+      }
+    }
+
+  val attachments =
+    remember(services, effectiveSelectedIds) {
+      collectWorldAttachments(services, effectiveSelectedIds)
+    }
+
+  val activeEmitters =
+    remember(services) {
+      collectActiveEmitters(services)
+    }
+
+  val starterGuiService = remember(services) { DataModelTreeOps.findService(services, "StarterGui") }
+  val hasActiveScreenGuis =
+    remember(starterGuiService) {
+      starterGuiService?.children?.any {
+        it.className == "ScreenGui" && (it.attributes["Enabled"]?.toBooleanStrictOrNull() ?: true)
+      } == true
+    }
+  var showUiOverlay by remember { mutableStateOf(true) }
+
+  // Live 60fps / 30fps particle simulation loop when ParticleEmitters are active in Workspace
+  val liveParticles = remember { mutableListOf<LiveParticle>() }
+  val emitterAccumulators = remember { mutableMapOf<String, Float>() }
+  var particleTick by remember { mutableIntStateOf(0) }
+  val latestEmitters by rememberUpdatedState(activeEmitters)
+  LaunchedEffect(activeEmitters.isNotEmpty()) {
+    if (activeEmitters.isEmpty()) {
+      liveParticles.clear()
+      emitterAccumulators.clear()
+      return@LaunchedEffect
+    }
+    val dt = 0.033f
+    while (true) {
+      val emittersNow = latestEmitters
+      // Advance existing particles
+      val iter = liveParticles.iterator()
+      while (iter.hasNext()) {
+        val p = iter.next()
+        p.age += dt
+        if (p.age >= p.maxLife) {
+          iter.remove()
+        } else {
+          p.vx += p.accel.x * dt
+          p.vy += p.accel.y * dt
+          p.vz += p.accel.z * dt
+          if (p.drag > 0f) {
+            val damp = exp((-p.drag * dt).toDouble()).toFloat()
+            p.vx *= damp
+            p.vy *= damp
+            p.vz *= damp
+          }
+          p.x += p.vx * dt
+          p.y += p.vy * dt
+          p.z += p.vz * dt
+        }
+      }
+      // Spawn new particles from enabled emitters
+      if (liveParticles.size < 450) {
+        for (src in emittersNow) {
+          val rate = (src.emitter.attributes["Rate"]?.toFloatOrNull() ?: 20f).coerceIn(0f, 120f)
+          if (rate <= 0f) continue
+          val prevAcc = emitterAccumulators[src.emitter.id] ?: 0f
+          var acc = prevAcc + rate * dt
+          while (acc >= 1f && liveParticles.size < 450) {
+            acc -= 1f
+            liveParticles.add(spawnParticle(src))
+          }
+          emitterAccumulators[src.emitter.id] = acc
+        }
+      }
+      particleTick++
+      delay(33L)
+    }
+  }
 
   val pivotAndBasis =
     remember(editableParts) {
@@ -193,6 +348,8 @@ fun Viewport3DCanvas(
   val currentTool by rememberUpdatedState(activeTool)
   val currentSettings by rememberUpdatedState(settings)
   val currentEditableParts by rememberUpdatedState(editableParts)
+  val currentWeldedEditableParts by rememberUpdatedState(weldedEditableParts)
+  val currentNoCollisionPairs by rememberUpdatedState(noCollisionPairs)
   val currentPivotAndBasis by rememberUpdatedState(pivotAndBasis)
   val currentViewportSize by rememberUpdatedState(viewportSize)
   val cbOrbit by rememberUpdatedState(onOrbitCamera)
@@ -272,7 +429,9 @@ fun Viewport3DCanvas(
                 activeHandle = gizmoHit
                 val startPivot = pb.first
                 val startBasis = pb.second
-                val startParts = editList.map { it.copy() }
+                val dragSourceList =
+                  if (toolAtDown == EditorTool.Scale) editList else currentWeldedEditableParts
+                val startParts = dragSourceList.map { it.copy() }
                 val startIds = startParts.map { it.id }.toSet()
                 val startBounds = ViewportMath3D.worldAabbForParts(startParts)
                 val otherSolidParts =
@@ -410,13 +569,15 @@ fun Viewport3DCanvas(
                           }
                         }
 
-                      // Check SAT OBB Collisions when Collisions mode is enabled
+                      // Check SAT OBB Collisions when Collisions mode is enabled (respecting NoCollisionConstraint)
+                      val noCol = currentNoCollisionPairs
                       val collides =
                         if (curSettings.collisionsEnabled) {
                           candidateList.any { cand ->
                             cand.canCollide &&
                               otherSolidParts.any { other ->
                                 (cand.id to other.id) !in preExistingOverlaps &&
+                                  (cand.id to other.id) !in noCol &&
                                   ViewportMath3D.obbsOverlap(cand, other)
                               }
                           }
@@ -536,6 +697,73 @@ fun Viewport3DCanvas(
         }
       }
 
+      // Draw 3D Constraint Links (WeldConstraint / NoCollisionConstraint)
+      for (link in constraintLinks) {
+        val highlight =
+          link.constraint.id in effectiveSelectedIds ||
+            link.part0.id in effectiveSelectedIds ||
+            link.part1.id in effectiveSelectedIds
+        if (highlight) {
+          val p0Screen = ViewportMath3D.projectWorldToScreen(link.part0.position, vp, w, h)
+          val p1Screen = ViewportMath3D.projectWorldToScreen(link.part1.position, vp, w, h)
+          if (p0Screen != null && p1Screen != null) {
+            val linkColor = if (link.isWeld) Color(0xFF22C55E) else Color(0xFFF59E0B)
+            drawLine(
+              color = linkColor,
+              start = p0Screen,
+              end = p1Screen,
+              strokeWidth = 3.5f,
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+            )
+            val mid = Offset((p0Screen.x + p1Screen.x) * 0.5f, (p0Screen.y + p1Screen.y) * 0.5f)
+            drawCircle(color = linkColor, radius = 6.5f, center = mid)
+            drawCircle(color = Color.White, radius = 2.8f, center = mid)
+          }
+        }
+      }
+
+      // Draw 3D Attachment Gizmo Markers
+      for (att in attachments) {
+        val center2D = ViewportMath3D.projectWorldToScreen(att.worldPos, vp, w, h) ?: continue
+        val tipX = ViewportMath3D.projectWorldToScreen(att.worldPos + att.basis.right * 0.8f, vp, w, h)
+        val tipY = ViewportMath3D.projectWorldToScreen(att.worldPos + att.basis.up * 0.8f, vp, w, h)
+        val attColor = if (att.isSelected) Color(0xFFFACC15) else Color(0xFF4ADE80)
+        if (tipX != null) drawLine(Color(0xFFEF4444), center2D, tipX, strokeWidth = 2.5f)
+        if (tipY != null) drawLine(Color(0xFF22C55E), center2D, tipY, strokeWidth = 2.5f)
+        val r = if (att.isSelected) 11f else 8f
+        val diamond =
+          Path().apply {
+            moveTo(center2D.x, center2D.y - r)
+            lineTo(center2D.x + r, center2D.y)
+            lineTo(center2D.x, center2D.y + r)
+            lineTo(center2D.x - r, center2D.y)
+            close()
+          }
+        drawPath(diamond, color = attColor.copy(alpha = 0.88f))
+      }
+
+      // Draw Live ParticleEmitter Billboard Particles
+      @Suppress("UNUSED_VARIABLE")
+      val frameRef = particleTick
+      val eye = ViewportMath3D.computeCameraEye(camera)
+      for (pt in liveParticles) {
+        val worldPt = Vector3(pt.x, pt.y, pt.z)
+        val screenPt = ViewportMath3D.projectWorldToScreen(worldPt, vp, w, h) ?: continue
+        val lifeRatio = (pt.age / pt.maxLife).coerceIn(0f, 1f)
+        val fade =
+          when {
+            lifeRatio < 0.15f -> lifeRatio / 0.15f
+            lifeRatio > 0.7f -> (1f - lifeRatio) / 0.3f
+            else -> 1f
+          }.coerceIn(0f, 1f)
+        val alpha = (pt.baseAlpha * fade).coerceIn(0f, 1f)
+        if (alpha <= 0.02f) continue
+        val camDist = (worldPt - eye).magnitude().coerceAtLeast(1.5f)
+        val pxRadius = (pt.size * (w * 0.55f) / camDist).coerceIn(3f, 44f)
+        drawCircle(color = pt.color.copy(alpha = alpha * 0.35f), radius = pxRadius * 1.45f, center = screenPt)
+        drawCircle(color = pt.color.copy(alpha = alpha), radius = pxRadius, center = screenPt)
+      }
+
       // Draw Active 3D RGB Gizmo (Move / Scale / Rotate)
       val pb = pivotAndBasis
       if (pb != null && editableParts.isNotEmpty() && activeTool != EditorTool.Select) {
@@ -553,7 +781,22 @@ fun Viewport3DCanvas(
       }
     }
 
-    // 3. Top-Left HUD Pills (Live FPS, Active Tool / Gizmo Delta, Selection & Playtest badge)
+    // 2.5 Live 2D StarterGui -> ScreenGui Overlay Renderer
+    if (hasActiveScreenGuis && showUiOverlay) {
+      RobloxUiOverlay(
+        services = services,
+        selectedIds = effectiveSelectedIds,
+        isPlaytesting = isPlaytesting,
+        onSelectGui = onSelectGui,
+        onBeginGuiTransform = onBeginGizmoTransform,
+        onUpdateGuiInstance = onUpdateGuiInstance,
+        onCommitGuiTransform = onCommitGizmoTransform,
+        onPlaytestButtonClick = onPlaytestButtonClick,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
+
+    // 3. Top-Left HUD Pills (Live FPS, Active Tool / Gizmo Delta, UI Toggle & Playtest badge)
     Column(
       modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -585,6 +828,32 @@ fun Viewport3DCanvas(
             color = StudioTextPrimary,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
           )
+        }
+        if (hasActiveScreenGuis) {
+          Surface(
+            onClick = { showUiOverlay = !showUiOverlay },
+            color = if (showUiOverlay) StudioBluePrimary.copy(alpha = 0.88f) else StudioSurface.copy(alpha = 0.80f),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.testTag("viewport_ui_layer_toggle"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Layers,
+                contentDescription = "Toggle ScreenGui Overlay",
+                tint = Color.White,
+                modifier = Modifier.size(13.dp),
+              )
+              Text(
+                text = if (showUiOverlay) "UI ON" else "UI OFF",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+              )
+            }
+          }
         }
         if (isPlaytesting) {
           Surface(
@@ -1093,4 +1362,196 @@ private fun formatSigned(value: Float): String {
 private fun formatFlyMult(mult: Float): String {
   val i = mult.toInt()
   return if (abs(mult - i) < 0.01f) "$i" else "$mult"
+}
+
+private fun collectConstraintGraph(
+  services: List<RobloxInstance>,
+  allParts: List<RobloxInstance>,
+  partsById: Map<String, RobloxInstance>,
+): Triple<Map<String, Set<String>>, Set<Pair<String, String>>, List<ConstraintLink>> {
+  val workspace = DataModelTreeOps.findService(services, "Workspace") ?: return Triple(emptyMap(), emptySet(), emptyList())
+  val partsByName = allParts.groupBy { it.name.lowercase() }
+  val weldAdj = mutableMapOf<String, MutableSet<String>>()
+  val noColPairs = mutableSetOf<Pair<String, String>>()
+  val links = mutableListOf<ConstraintLink>()
+
+  fun resolvePart(idAttr: String?, nameAttr: String?, fallbackParent: RobloxInstance?): RobloxInstance? {
+    if (!idAttr.isNullOrBlank()) partsById[idAttr]?.let { return it }
+    if (!nameAttr.isNullOrBlank()) partsByName[nameAttr.trim().lowercase()]?.firstOrNull()?.let { return it }
+    return fallbackParent?.takeIf { it.isBasePart }
+  }
+
+  fun walk(nodes: List<RobloxInstance>, parentPart: RobloxInstance?) {
+    for (node in nodes) {
+      if (node.className == "WeldConstraint" || node.className == "NoCollisionConstraint") {
+        val enabled = node.attributes["Enabled"]?.toBooleanStrictOrNull() ?: true
+        if (enabled) {
+          val p0 = resolvePart(node.attributes["Part0Id"], node.attributes["Part0"], parentPart)
+          val p1 = resolvePart(node.attributes["Part1Id"], node.attributes["Part1"], null)
+          if (p0 != null && p1 != null && p0.id != p1.id) {
+            if (node.className == "WeldConstraint") {
+              weldAdj.getOrPut(p0.id) { mutableSetOf() }.add(p1.id)
+              weldAdj.getOrPut(p1.id) { mutableSetOf() }.add(p0.id)
+              links.add(ConstraintLink(node, p0, p1, isWeld = true))
+            } else {
+              noColPairs.add(p0.id to p1.id)
+              noColPairs.add(p1.id to p0.id)
+              links.add(ConstraintLink(node, p0, p1, isWeld = false))
+            }
+          }
+        }
+      }
+      val nextParentPart = if (node.isBasePart) node else parentPart
+      if (node.children.isNotEmpty()) walk(node.children, nextParentPart)
+    }
+  }
+  walk(workspace.children, null)
+  return Triple(weldAdj, noColPairs, links)
+}
+
+private fun collectWorldAttachments(
+  services: List<RobloxInstance>,
+  selectedIds: Set<String>,
+): List<WorldAttachmentMarker> {
+  val workspace = DataModelTreeOps.findService(services, "Workspace") ?: return emptyList()
+  val result = mutableListOf<WorldAttachmentMarker>()
+  fun walk(nodes: List<RobloxInstance>, parentPart: RobloxInstance?) {
+    for (node in nodes) {
+      if (node.className == "Attachment") {
+        val visible = node.attributes["Visible"]?.toBooleanStrictOrNull() ?: true
+        val isSel = node.id in selectedIds || (parentPart != null && parentPart.id in selectedIds)
+        if (visible || isSel) {
+          val localOffset = Vector3.parse(node.attributes["Position"] ?: "") ?: node.position
+          val (worldPos, basis) =
+            if (parentPart != null) {
+              val b = ViewportMath3D.orientationToBasis(parentPart.orientation)
+              val wPos =
+                parentPart.position +
+                  b.right * localOffset.x +
+                  b.up * localOffset.y +
+                  b.back * localOffset.z
+              wPos to b
+            } else {
+              localOffset to Basis3D(Vector3(1f, 0f, 0f), Vector3(0f, 1f, 0f), Vector3(0f, 0f, 1f))
+            }
+          result.add(WorldAttachmentMarker(node, worldPos, basis, node.id in selectedIds))
+        }
+      }
+      val nextParentPart = if (node.isBasePart) node else parentPart
+      if (node.children.isNotEmpty()) walk(node.children, nextParentPart)
+    }
+  }
+  walk(workspace.children, null)
+  return result
+}
+
+private fun collectActiveEmitters(services: List<RobloxInstance>): List<ActiveEmitterSource> {
+  val workspace = DataModelTreeOps.findService(services, "Workspace") ?: return emptyList()
+  val result = mutableListOf<ActiveEmitterSource>()
+  fun walk(nodes: List<RobloxInstance>, parentPart: RobloxInstance?, parentAttachment: RobloxInstance?) {
+    for (node in nodes) {
+      if (node.className == "ParticleEmitter") {
+        val enabled = node.attributes["Enabled"]?.toBooleanStrictOrNull() ?: true
+        if (enabled) {
+          val basis =
+            if (parentPart != null) ViewportMath3D.orientationToBasis(parentPart.orientation)
+            else Basis3D(Vector3(1f, 0f, 0f), Vector3(0f, 1f, 0f), Vector3(0f, 0f, 1f))
+          val worldOrigin =
+            when {
+              parentAttachment != null -> {
+                val localOffset = Vector3.parse(parentAttachment.attributes["Position"] ?: "") ?: parentAttachment.position
+                if (parentPart != null) {
+                  parentPart.position + basis.right * localOffset.x + basis.up * localOffset.y + basis.back * localOffset.z
+                } else {
+                  localOffset
+                }
+              }
+              parentPart != null -> parentPart.position
+              else -> node.position
+            }
+          val halfSize =
+            if (parentAttachment == null && parentPart != null) parentPart.size * 0.45f
+            else Vector3(0.25f, 0.25f, 0.25f)
+          result.add(ActiveEmitterSource(node, worldOrigin, basis, halfSize))
+        }
+      }
+      val nextPart = if (node.isBasePart) node else parentPart
+      val nextAtt = if (node.className == "Attachment") node else parentAttachment
+      if (node.children.isNotEmpty()) walk(node.children, nextPart, nextAtt)
+    }
+  }
+  walk(workspace.children, null, null)
+  return result
+}
+
+private fun parseRangePair(raw: String?, defaultMin: Float, defaultMax: Float): Pair<Float, Float> {
+  if (raw.isNullOrBlank()) return defaultMin to defaultMax
+  val nums = Regex("-?\\d+(?:\\.\\d+)?").findAll(raw).mapNotNull { it.value.toFloatOrNull() }.toList()
+  return when {
+    nums.size >= 2 -> min(nums[0], nums[1]) to max(nums[0], nums[1])
+    nums.size == 1 -> nums[0] to nums[0]
+    else -> defaultMin to defaultMax
+  }
+}
+
+private fun spawnParticle(src: ActiveEmitterSource): LiveParticle {
+  val attrs = src.emitter.attributes
+  val (lifeMin, lifeMax) = parseRangePair(attrs["Lifetime"], 1.5f, 3.0f)
+  val maxLife = (lifeMin + Random.nextFloat() * max(0.05f, lifeMax - lifeMin)).coerceIn(0.25f, 12f)
+  val (speedMin, speedMax) = parseRangePair(attrs["Speed"], 4f, 7f)
+  val speed = speedMin + Random.nextFloat() * max(0f, speedMax - speedMin)
+  val sizeVal = (attrs["Size"]?.toFloatOrNull() ?: 0.7f).coerceIn(0.1f, 6f)
+  val transp = (attrs["Transparency"]?.toFloatOrNull() ?: 0f).coerceIn(0f, 0.95f)
+  val drag = (attrs["Drag"]?.toFloatOrNull() ?: 0f).coerceIn(0f, 10f)
+  val accel = Vector3.parse(attrs["Acceleration"] ?: "") ?: Vector3.Zero
+
+  val dirStr = (attrs["EmissionDirection"] ?: "Top").lowercase()
+  val mainDir =
+    when (dirStr) {
+      "bottom" -> src.basis.up * -1f
+      "front" -> src.basis.back * -1f
+      "back" -> src.basis.back
+      "left" -> src.basis.right * -1f
+      "right" -> src.basis.right
+      else -> src.basis.up
+    }
+
+  val shapeStr = (attrs["Shape"] ?: "Box").lowercase()
+  val rx = (Random.nextFloat() * 2f - 1f)
+  val ry = (Random.nextFloat() * 2f - 1f)
+  val rz = (Random.nextFloat() * 2f - 1f)
+  val spawnOffset =
+    if (shapeStr == "sphere") {
+      val spread = src.emitterHalfSize.magnitude().coerceAtLeast(0.25f) * 0.5f
+      (src.basis.right * rx + src.basis.up * ry + src.basis.back * rz) * spread
+    } else {
+      src.basis.right * (rx * src.emitterHalfSize.x) +
+        src.basis.up * (ry * src.emitterHalfSize.y) +
+        src.basis.back * (rz * src.emitterHalfSize.z)
+    }
+
+  val spreadVec =
+    Vector3(
+      (Random.nextFloat() - 0.5f) * 0.35f,
+      (Random.nextFloat() - 0.5f) * 0.35f,
+      (Random.nextFloat() - 0.5f) * 0.35f,
+    )
+  val vel = (mainDir + spreadVec).normalized() * speed
+  val pos = src.worldOrigin + spawnOffset
+
+  return LiveParticle(
+    x = pos.x,
+    y = pos.y,
+    z = pos.z,
+    vx = vel.x,
+    vy = vel.y,
+    vz = vel.z,
+    age = 0f,
+    maxLife = maxLife,
+    size = sizeVal,
+    color = src.emitter.color.toComposeColor(),
+    baseAlpha = (1f - transp).coerceIn(0.05f, 1f),
+    accel = accel,
+    drag = drag,
+  )
 }

@@ -155,9 +155,11 @@ fun EditorWorkspaceScreen(
         viewModel.updateSettings { it.copy(collisionsEnabled = !it.collisionsEnabled) }
       },
       onOpenColorPicker = { viewModel.openColorPicker(state.selectedInstanceId) },
-      onApplyMaterial = viewModel::applyMaterialToSelected,
+      onOpenMaterialPicker = { viewModel.openMaterialPicker() },
       onOpenSurfacePicker = { viewModel.openSurfacePicker(state.selectedInstanceId) },
       onCsgOperation = viewModel::applyCsgOperation,
+      onCreateConstraint = viewModel::createPartConstraint,
+      onInsertAttachmentOrParticle = viewModel::insertAttachmentOrParticle,
       onOpenRigBuilder = { viewModel.setRigBuilderDialogVisible(true) },
       onOpenAnimationEditor = { viewModel.setAnimationEditorDialogVisible(true) },
       onOpenAccessoryFitting = { viewModel.setAccessoryFittingDialogVisible(true) },
@@ -199,6 +201,18 @@ fun EditorWorkspaceScreen(
     InsertObjectDialog(
       onSelectClass = { cls -> viewModel.insertObject(cls, state.insertObjectTargetParentId) },
       onDismiss = viewModel::closeInsertObjectModal,
+    )
+  }
+
+  if (state.showMaterialPicker) {
+    val primaryPart =
+      (state.selectedInstanceIds + listOfNotNull(state.selectedInstanceId))
+        .mapNotNull { DataModelTreeOps.findById(state.document.rootServices, it) }
+        .firstOrNull { it.isBasePart }
+    MaterialPickerDialog(
+      initialMaterial = primaryPart?.material ?: com.example.engine.RobloxMaterial.Plastic,
+      onSelect = { mat -> viewModel.applyMaterialToSelected(mat) },
+      onDismiss = viewModel::closeMaterialPicker,
     )
   }
 
@@ -400,6 +414,9 @@ private fun DockWorkspaceArea(
             onBeginGizmoTransform = viewModel::beginGizmoTransform,
             onUpdateGizmoTransform = viewModel::applyGizmoTransformFrame,
             onCommitGizmoTransform = viewModel::commitGizmoTransform,
+            onSelectGui = { id -> viewModel.selectInstance(id) },
+            onUpdateGuiInstance = viewModel::applyDirectGuiUpdate,
+            onPlaytestButtonClick = viewModel::logPlaytestUiClick,
           )
         }
 

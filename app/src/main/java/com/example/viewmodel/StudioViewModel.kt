@@ -21,6 +21,7 @@ import com.example.data.StudioRepository
 import com.example.data.StudioSettingsState
 import com.example.engine.BrickColor
 import com.example.engine.Color3
+import com.example.engine.CsgGeometryOps
 import com.example.engine.DataModelTreeOps
 import com.example.engine.EditorTool
 import com.example.engine.GameAvatarType
@@ -120,6 +121,7 @@ data class StudioUiState(
   val showAccessoryFittingDialog: Boolean = false,
   val renameTargetId: String? = null,
   val colorPickerTargetId: String? = null,
+  val showMaterialPicker: Boolean = false,
   val insertObjectTargetParentId: String? = null,
   val surfacePickerTargetId: String? = null,
   val toastMessage: String? = null,
@@ -550,14 +552,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(showAccessoryFittingDialog = visible) }
 
   fun openColorPicker(instanceId: String?) {
-    if (instanceId == null || DataModelTreeOps.findById(_uiState.value.document.rootServices, instanceId)?.isBasePart != true) {
+    val root = _uiState.value.document.rootServices
+    val candidateIds = _uiState.value.selectedInstanceIds + listOfNotNull(instanceId)
+    val partTarget =
+      candidateIds
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .firstOrNull { it.isBasePart }
+    if (partTarget == null) {
       showToast("Select a part first")
       return
     }
-    _uiState.update { it.copy(colorPickerTargetId = instanceId) }
+    _uiState.update { it.copy(colorPickerTargetId = partTarget.id) }
   }
 
   fun closeColorPicker() = _uiState.update { it.copy(colorPickerTargetId = null) }
+
+  fun openMaterialPicker() {
+    val root = _uiState.value.document.rootServices
+    val candidateIds = _uiState.value.selectedInstanceIds + listOfNotNull(_uiState.value.selectedInstanceId)
+    val hasPart = candidateIds.any { DataModelTreeOps.findById(root, it)?.isBasePart == true }
+    if (!hasPart) {
+      showToast("Select a part first")
+      return
+    }
+    _uiState.update { it.copy(showMaterialPicker = true) }
+  }
+
+  fun closeMaterialPicker() = _uiState.update { it.copy(showMaterialPicker = false) }
 
   fun openInsertObjectModal(parentId: String?) {
     val resolved = parentId ?: "SVC_Workspace"
@@ -567,11 +588,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   fun closeInsertObjectModal() = _uiState.update { it.copy(insertObjectTargetParentId = null) }
 
   fun openSurfacePicker(instanceId: String?) {
-    if (instanceId == null || DataModelTreeOps.findById(_uiState.value.document.rootServices, instanceId)?.isBasePart != true) {
+    val root = _uiState.value.document.rootServices
+    val candidateIds = _uiState.value.selectedInstanceIds + listOfNotNull(instanceId)
+    val partTarget =
+      candidateIds
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .firstOrNull { it.isBasePart }
+    if (partTarget == null) {
       showToast("Select a part first")
       return
     }
-    _uiState.update { it.copy(surfacePickerTargetId = instanceId) }
+    _uiState.update { it.copy(surfacePickerTargetId = partTarget.id) }
   }
 
   fun closeSurfacePicker() = _uiState.update { it.copy(surfacePickerTargetId = null) }
@@ -1057,35 +1084,143 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     parentId: String? = null,
     partShape: PartType? = null,
   ) {
-    val targetParent =
-      parentId
-        ?: when {
+    val state = _uiState.value
+    var root = state.document.rootServices
+    val guiObjectClasses =
+      setOf(
+        "Frame",
+        "ScrollingFrame",
+        "CanvasGroup",
+        "TextLabel",
+        "TextButton",
+        "TextBox",
+        "ImageLabel",
+        "ImageButton",
+      )
+    val uiModifierClasses =
+      setOf("UICorner", "UIStroke", "UIGradient", "UIPadding", "UIListLayout", "UIGridLayout")
+
+    val selectedInst = DataModelTreeOps.findById(root, state.selectedInstanceId)
+    var extraExpandedIds = emptySet<String>()
+
+    val targetParent: String =
+      if (parentId != null) {
+        parentId
+      } else {
+        when {
           className == "ScreenGui" -> "SVC_StarterGui"
-          className.startsWith("UI") || className in listOf("Frame", "TextLabel", "TextButton", "TextBox", "ImageLabel", "ImageButton", "ScrollingFrame", "CanvasGroup") ->
-            _uiState.value.selectedInstanceId ?: "SVC_StarterGui"
+          className in uiModifierClasses -> {
+            if (selectedInst == null || selectedInst.className !in guiObjectClasses) {
+              showToast("Select a GuiObject (Frame, Button, Label) first")
+              return
+            }
+            selectedInst.id
+          }
+          className in guiObjectClasses -> {
+            if (selectedInst != null &&
+              (selectedInst.className in setOf("ScreenGui", "BillboardGui", "SurfaceGui") ||
+                selectedInst.className in guiObjectClasses)
+            ) {
+              selectedInst.id
+            } else {
+              val starterGui = DataModelTreeOps.findService(root, "StarterGui")
+              val existingScreen = starterGui?.children?.firstOrNull { it.className == "ScreenGui" }
+              if (existingScreen != null) {
+                existingScreen.id
+              } else {
+                val createdScreen = PlaceTemplates.createDefaultInstance("ScreenGui")
+                root = DataModelTreeOps.addChild(root, "SVC_StarterGui", createdScreen)
+                extraExpandedIds = setOf("SVC_StarterGui", createdScreen.id)
+                createdScreen.id
+              }
+            }
+          }
           className == "Team" -> "SVC_Teams"
           className in listOf("Sky", "Atmosphere") -> "SVC_Lighting"
           else -> "SVC_Workspace"
         }
+      }
+
     val base = PlaceTemplates.createDefaultInstance(className)
-    val instance =
+    var instance =
       if (partShape != null) {
         val label = if (partShape == PartType.Ball) "Sphere" else partShape.displayName
-        base.copy(shape = partShape, name = label, size = if (partShape == PartType.Ball) Vector3(4f, 4f, 4f) else base.size)
+        base.copy(
+          shape = partShape,
+          name = label,
+          size = if (partShape == PartType.Ball) Vector3(4f, 4f, 4f) else base.size,
+        )
       } else {
         base
       }
-    val parentName = DataModelTreeOps.findById(_uiState.value.document.rootServices, targetParent)?.name ?: "Workspace"
-    val updated = DataModelTreeOps.addChild(_uiState.value.document.rootServices, targetParent, instance)
+
+    if (instance.isBasePart && targetParent == "SVC_Workspace") {
+      val camTarget = state.camera.target
+      val snapStep = state.settings.gridSnapMoveStuds
+      val snapEnabled = state.settings.gridSnapMoveEnabled
+      val px =
+        if (snapEnabled) com.example.engine.ViewportMath3D.snapValue(camTarget.x, snapStep)
+        else camTarget.x
+      val pz =
+        if (snapEnabled) com.example.engine.ViewportMath3D.snapValue(camTarget.z, snapStep)
+        else camTarget.z
+      val surfaceTopY = computeSurfaceTopAt(root, px, pz)
+      val py = surfaceTopY + instance.size.y * 0.5f
+      instance = instance.copy(position = Vector3(px, py, pz))
+    }
+
+    val parentName = DataModelTreeOps.findById(root, targetParent)?.name ?: "Workspace"
+    val updated = DataModelTreeOps.addChild(root, targetParent, instance)
     commitTreeChange(updated, "Inserted ${instance.className} into $parentName")
     _uiState.update {
       it.copy(
         selectedInstanceId = instance.id,
         selectedInstanceIds = setOf(instance.id),
-        expandedNodeIds = it.expandedNodeIds + targetParent,
+        expandedNodeIds = it.expandedNodeIds + targetParent + extraExpandedIds,
         insertObjectTargetParentId = null,
       )
     }
+  }
+
+  private fun computeSurfaceTopAt(
+    root: List<RobloxInstance>,
+    x: Float,
+    z: Float,
+  ): Float {
+    val workspaceParts =
+      DataModelTreeOps.findService(root, "Workspace")
+        ?.let { DataModelTreeOps.collectAllParts(listOf(it)) }
+        .orEmpty()
+    var maxTop = 0f
+    var foundAny = false
+    for (p in workspaceParts) {
+      if (p.className == "NegateOperation" || p.transparency >= 0.99f) continue
+      val hx = p.size.x * 0.5f
+      val hz = p.size.z * 0.5f
+      if (x >= p.position.x - hx && x <= p.position.x + hx &&
+        z >= p.position.z - hz && z <= p.position.z + hz
+      ) {
+        val top = p.position.y + p.size.y * 0.5f
+        if (!foundAny || top > maxTop) {
+          maxTop = top
+          foundAny = true
+        }
+      }
+    }
+    return if (foundAny) maxTop else 0f
+  }
+
+  fun applyDirectGuiUpdate(updatedInstance: RobloxInstance) {
+    _uiState.update { state ->
+      val nextTree =
+        DataModelTreeOps.updateNode(state.document.rootServices, updatedInstance.id) { updatedInstance }
+      state.copy(document = state.document.copy(rootServices = nextTree))
+    }
+  }
+
+  fun logPlaytestUiClick(buttonInst: RobloxInstance) {
+    val label = buttonInst.attributes["Text"]?.ifBlank { buttonInst.name } ?: buttonInst.name
+    logOutput("[UI] ${buttonInst.className} \"${buttonInst.name}\" Activated (\"$label\")", OutputLogLevel.Print)
   }
 
   fun updateSelectedInstance(transform: (RobloxInstance) -> RobloxInstance) {
@@ -1325,8 +1460,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   // Solid Modeling (CSG: Union / Intersect / Negate / Separate)
   fun applyCsgOperation(operation: String) {
     val root = _uiState.value.document.rootServices
-    val targetId = _uiState.value.selectedInstanceId
-    val selected = DataModelTreeOps.findById(root, targetId)
+    val selIds =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+    val selected = DataModelTreeOps.findById(root, _uiState.value.selectedInstanceId ?: selIds.firstOrNull())
     if (selected == null || selected.isService) {
       showToast("Select a Part or Model for $operation")
       return
@@ -1334,55 +1471,59 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val parentId = DataModelTreeOps.findParentId(root, selected.id) ?: "SVC_Workspace"
     when (operation) {
       "Negate" -> {
-        if (!selected.isBasePart) {
-          showToast("Select a BasePart to Negate")
+        val partIds =
+          selIds.filter { id ->
+            val inst = DataModelTreeOps.findById(root, id)
+            inst != null && inst.isBasePart && !inst.locked
+          }.toSet()
+        if (partIds.isEmpty()) {
+          showToast("Select an unlocked BasePart to Negate")
           return
         }
-        if (selected.className == "NegateOperation") {
-          val restoredClass = selected.attributes["OriginalClassName"] ?: "Part"
-          val restored =
-            selected.copy(
-              className = restoredClass,
-              name = restoredClass,
-              transparency = selected.attributes["OriginalTransparency"]?.toFloatOrNull() ?: 0f,
-              color = Color3.fromHex(selected.attributes["OriginalColor"] ?: "") ?: selected.color,
-              attributes = selected.attributes - listOf("OriginalClassName", "OriginalTransparency", "OriginalColor"),
-            )
-          val updated = DataModelTreeOps.updateNode(root, selected.id) { restored }
-          commitTreeChange(updated, "Restored NegateOperation to $restoredClass")
-        } else {
-          val negated =
-            selected.copy(
-              className = "NegateOperation",
-              name = "Negate",
-              color = Color3.fromRgb(236, 109, 126),
-              brickColorName = "Carnation pink",
-              transparency = 0.45f,
-              canCollide = false,
-              attributes =
-                selected.attributes +
-                  mapOf(
-                    "OriginalClassName" to selected.className,
-                    "OriginalTransparency" to selected.transparency.toString(),
-                    "OriginalColor" to selected.color.toHex(),
-                  ),
-            )
-          val updated = DataModelTreeOps.updateNode(root, selected.id) { negated }
-          commitTreeChange(updated, "CSG Negate applied -> NegateOperation")
-        }
+        val updated =
+          DataModelTreeOps.updateNodes(root, partIds) { part ->
+            if (part.className == "NegateOperation") {
+              val restoredClass = part.attributes["OriginalClassName"] ?: "Part"
+              part.copy(
+                className = restoredClass,
+                name = restoredClass,
+                transparency = part.attributes["OriginalTransparency"]?.toFloatOrNull() ?: 0f,
+                color = Color3.fromHex(part.attributes["OriginalColor"] ?: "") ?: part.color,
+                canCollide = true,
+                attributes = part.attributes - listOf("OriginalClassName", "OriginalTransparency", "OriginalColor"),
+              )
+            } else {
+              part.copy(
+                className = "NegateOperation",
+                name = "Negate",
+                color = Color3.fromRgb(236, 109, 126),
+                brickColorName = "Carnation pink",
+                transparency = 0.45f,
+                canCollide = false,
+                attributes =
+                  part.attributes +
+                    mapOf(
+                      "OriginalClassName" to part.className,
+                      "OriginalTransparency" to part.transparency.toString(),
+                      "OriginalColor" to part.color.toHex(),
+                    ),
+              )
+            }
+          }
+        commitTreeChange(updated, "CSG Negate toggled on ${partIds.size} part(s)")
       }
 
       "Union", "Intersect" -> {
         val multiSelectedParts =
-          _uiState.value.selectedInstanceIds
+          selIds
             .mapNotNull { DataModelTreeOps.findById(root, it) }
-            .filter { it.isBasePart }
+            .filter { it.isBasePart && !it.locked }
         val partsToCombine: List<RobloxInstance> =
           if (multiSelectedParts.size >= 2) {
             multiSelectedParts
           } else if (selected.className == "Model") {
-            selected.children.filter { it.isBasePart }
-          } else if (selected.isBasePart) {
+            selected.children.filter { it.isBasePart && !it.locked }
+          } else if (selected.isBasePart && !selected.locked) {
             val parent = DataModelTreeOps.findById(root, parentId)
             val overlappingSiblings =
               parent?.children?.filter {
@@ -1394,26 +1535,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           }
 
         if (partsToCombine.isEmpty()) {
-          showToast("Select a BasePart, multiple BaseParts, or a Model with parts to $operation")
+          showToast("Select unlocked BaseParts or a Model to $operation")
           return
         }
 
-        val unionBounds = computeCombinedBounds(partsToCombine, intersectOnly = (operation == "Intersect"))
-        val resultClass = if (operation == "Intersect") "IntersectOperation" else "UnionOperation"
+        val isIntersect = operation == "Intersect"
+        val (csgBounds, fragments) = CsgGeometryOps.computeCsg(partsToCombine, isIntersect = isIntersect)
+        val resultClass = if (isIntersect) "IntersectOperation" else "UnionOperation"
         val primary = partsToCombine.firstOrNull { it.className != "NegateOperation" } ?: partsToCombine.first()
         val combined =
           RobloxInstance(
             className = resultClass,
-            name = if (operation == "Intersect") "Intersect" else "Union",
-            position = unionBounds.first,
-            size = unionBounds.second,
+            name = if (isIntersect) "Intersect" else "Union",
+            position = csgBounds.first,
+            size = csgBounds.second,
             color = primary.color,
             brickColorName = primary.brickColorName,
             material = primary.material,
             anchored = primary.anchored,
             canCollide = primary.canCollide,
             children = partsToCombine,
-            attributes = mapOf("CSGSourceCount" to partsToCombine.size.toString(), "UsePartColor" to "false"),
+            attributes =
+              mapOf(
+                "CSGSourceCount" to partsToCombine.size.toString(),
+                "UsePartColor" to "false",
+                "CsgFragments" to CsgGeometryOps.encodeFragments(fragments),
+              ),
           )
 
         var nextTree = root
@@ -1425,7 +1572,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           }
         }
         nextTree = DataModelTreeOps.addChild(nextTree, parentId, combined)
-        commitTreeChange(nextTree, "CSG $operation created $resultClass (${partsToCombine.size} parts)")
+        commitTreeChange(
+          nextTree,
+          "CSG $operation created $resultClass (${partsToCombine.size} sources, ${fragments.size} solid fragments)",
+        )
         _uiState.update { it.copy(selectedInstanceId = combined.id, selectedInstanceIds = setOf(combined.id)) }
       }
 
@@ -1438,32 +1588,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           applyCsgOperation("Negate")
           return
         }
-        val restoredChildren = selected.children.ifEmpty {
-          listOf(
-            selected.copy(
-              className = "Part",
-              name = "Part",
-              children = emptyList(),
-              attributes = selected.attributes - listOf("CSGSourceCount", "UsePartColor"),
+        val restoredChildren =
+          selected.children.ifEmpty {
+            listOf(
+              selected.copy(
+                className = "Part",
+                name = "Part",
+                children = emptyList(),
+                attributes = selected.attributes - listOf("CSGSourceCount", "UsePartColor", "CsgFragments"),
+              )
             )
-          )
-        }
+          }
         var nextTree = DataModelTreeOps.removeNode(root, selected.id)
+        val restoredIds = mutableListOf<String>()
         for (child in restoredChildren) {
           val cleanChild =
             if (child.className == "NegateOperation") {
+              val origClass = child.attributes["OriginalClassName"] ?: "Part"
               child.copy(
-                className = child.attributes["OriginalClassName"] ?: "Part",
-                name = child.attributes["OriginalClassName"] ?: "Part",
+                className = origClass,
+                name = origClass,
                 transparency = child.attributes["OriginalTransparency"]?.toFloatOrNull() ?: 0f,
+                color = Color3.fromHex(child.attributes["OriginalColor"] ?: "") ?: child.color,
+                canCollide = true,
+                attributes = child.attributes - listOf("OriginalClassName", "OriginalTransparency", "OriginalColor"),
               )
             } else {
               child
             }
           nextTree = DataModelTreeOps.addChild(nextTree, parentId, cleanChild)
+          restoredIds.add(cleanChild.id)
         }
         commitTreeChange(nextTree, "CSG Separate restored ${restoredChildren.size} part(s)")
-        val restoredIds = restoredChildren.map { it.id }
         _uiState.update {
           it.copy(
             selectedInstanceId = restoredIds.firstOrNull() ?: parentId,
@@ -1471,6 +1627,110 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           )
         }
       }
+    }
+  }
+
+  // Constraints (WeldConstraint / NoCollisionConstraint), Attachments & ParticleEmitters
+  fun createPartConstraint(className: String) {
+    val root = _uiState.value.document.rootServices
+    val selIds =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+    val selectedParts =
+      selIds
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .filter { it.isBasePart }
+
+    if (selectedParts.isEmpty()) {
+      showToast("Select a part first")
+      return
+    }
+
+    val p0 = selectedParts.first()
+    val p1: RobloxInstance? =
+      if (selectedParts.size >= 2) {
+        selectedParts[1]
+      } else {
+        val workspaceParts =
+          DataModelTreeOps.findService(root, "Workspace")
+            ?.let { DataModelTreeOps.collectAllParts(listOf(it)) }
+            ?.filter { it.id != p0.id }
+            .orEmpty()
+        val unlockedCandidates = workspaceParts.filter { !it.locked }
+        val pool = unlockedCandidates.ifEmpty { workspaceParts }
+        pool.minByOrNull { (it.position - p0.position).magnitude() }
+      }
+
+    val base = PlaceTemplates.createDefaultInstance(className)
+    val constraint =
+      base.copy(
+        attributes =
+          base.attributes +
+            mapOf(
+              "Enabled" to "true",
+              "Part0" to p0.name,
+              "Part1" to (p1?.name ?: ""),
+              "Part0Id" to p0.id,
+              "Part1Id" to (p1?.id ?: ""),
+            ),
+      )
+
+    val updated = DataModelTreeOps.addChild(root, p0.id, constraint)
+    val linkSummary =
+      if (p1 != null) "${p0.name} <-> ${p1.name}"
+      else "${p0.name} (set Part1 in Properties)"
+    commitTreeChange(updated, "Created $className linking $linkSummary")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = constraint.id,
+        selectedInstanceIds = setOf(constraint.id),
+        expandedNodeIds = it.expandedNodeIds + p0.id,
+      )
+    }
+  }
+
+  fun insertAttachmentOrParticle(className: String) {
+    val root = _uiState.value.document.rootServices
+    val selected = DataModelTreeOps.findById(root, _uiState.value.selectedInstanceId)
+    val parentInst: RobloxInstance? =
+      when {
+        className == "Attachment" -> {
+          when {
+            selected == null || selected.id == "SVC_Workspace" -> null
+            selected.isBasePart -> selected
+            selected.className == "Model" -> DataModelTreeOps.collectAllParts(listOf(selected)).firstOrNull()
+            else -> null
+          }
+        }
+        className == "ParticleEmitter" -> {
+          when {
+            selected != null && (selected.isBasePart || selected.className == "Attachment") -> selected
+            selected?.className == "Model" -> DataModelTreeOps.collectAllParts(listOf(selected)).firstOrNull()
+            else -> {
+              showToast("Select a part or attachment first")
+              return
+            }
+          }
+        }
+        else -> null
+      }
+
+    val targetParentId = parentInst?.id ?: "SVC_Workspace"
+    val camTarget = _uiState.value.camera.target
+    var instance = PlaceTemplates.createDefaultInstance(className)
+    if (className == "Attachment" && parentInst == null) {
+      instance = instance.copy(position = Vector3(camTarget.x, 1.5f, camTarget.z))
+    }
+
+    val parentName = DataModelTreeOps.findById(root, targetParentId)?.name ?: "Workspace"
+    val updated = DataModelTreeOps.addChild(root, targetParentId, instance)
+    commitTreeChange(updated, "Inserted $className into $parentName")
+    _uiState.update {
+      it.copy(
+        selectedInstanceId = instance.id,
+        selectedInstanceIds = setOf(instance.id),
+        expandedNodeIds = it.expandedNodeIds + targetParentId,
+      )
     }
   }
 

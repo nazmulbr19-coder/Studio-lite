@@ -189,6 +189,17 @@ object ViewportMath3D {
 
   fun intersectRayPart(ray: Ray3D, part: RobloxInstance): Float? {
     if (!part.isBasePart || part.transparency >= 0.99f) return null
+    if (part.className == "UnionOperation" || part.className == "IntersectOperation") {
+      val frags = CsgGeometryOps.expandForRender(part)
+      if (frags.size > 1 || (frags.size == 1 && frags.first().id != part.id)) {
+        var bestT: Float? = null
+        for (frag in frags) {
+          val t = intersectRayPart(ray, frag) ?: continue
+          if (bestT == null || t < bestT) bestT = t
+        }
+        return bestT
+      }
+    }
     val basis = orientationToBasis(part.orientation)
     val relOrigin = ray.origin - part.position
     val localOrigin =

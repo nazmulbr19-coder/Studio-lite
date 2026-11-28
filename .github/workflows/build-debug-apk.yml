@@ -74,8 +74,10 @@ jobs:
           fi
           {
             echo "### Debug APK Built Successfully"
-            echo "Download \`app-debug.apk\` directly from GitHub Releases (no Actions artifact quota used):"
-            echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/latest-debug"
+            echo "Note: Actions storage artifacts are bypassed to avoid quota limits."
+            echo ""
+            echo "- **Direct APK Download:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/latest-debug/app-debug.apk"
+            echo "- **Release Page:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/latest-debug"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Debug APK artifact (opt-in only)
