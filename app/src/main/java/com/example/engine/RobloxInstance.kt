@@ -95,6 +95,24 @@ object DataModelTreeOps {
     return null
   }
 
+  fun findTopModelAncestorId(
+    nodes: List<RobloxInstance>,
+    targetId: String,
+  ): String? {
+    fun walk(list: List<RobloxInstance>, currentTopModelId: String?): String? {
+      for (node in list) {
+        val nextModel =
+          if (!node.isService && node.className == "Model" && currentTopModelId == null) node.id
+          else currentTopModelId
+        if (node.id == targetId) return nextModel ?: node.id
+        val found = walk(node.children, nextModel)
+        if (found != null) return found
+      }
+      return null
+    }
+    return walk(nodes, null)
+  }
+
   fun updateNode(
     nodes: List<RobloxInstance>,
     targetId: String,

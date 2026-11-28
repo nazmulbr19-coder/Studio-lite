@@ -388,13 +388,18 @@ private fun DockWorkspaceArea(
             selectedInstanceIds = state.selectedInstanceIds,
             activeTool = state.activeTool,
             camera = state.camera,
-            showShadows = state.settings.showShadows,
+            settings = state.settings,
             isPlaytesting = state.isPlaytesting,
             onOrbitCamera = viewModel::orbitCamera,
             onZoomCamera = viewModel::zoomCamera,
             onMoveCameraLocal = viewModel::moveCameraLocal,
             onResetCamera = viewModel::resetCamera,
-            onSelectInstance = viewModel::selectInstance,
+            onPickInstance = viewModel::pickInstanceFromViewport,
+            onToggleModelSelectionMode = viewModel::toggleModelSelectionMode,
+            onOpenFlySpeedModal = { viewModel.setFlySpeedModalVisible(true) },
+            onBeginGizmoTransform = viewModel::beginGizmoTransform,
+            onUpdateGizmoTransform = viewModel::applyGizmoTransformFrame,
+            onCommitGizmoTransform = viewModel::commitGizmoTransform,
           )
         }
 

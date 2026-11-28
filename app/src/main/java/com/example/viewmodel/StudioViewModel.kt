@@ -150,6 +150,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   private val redoStack = ArrayDeque<List<RobloxInstance>>()
   private var prePlaySnapshot: List<RobloxInstance>? = null
   private var prePlaySelectionId: String? = null
+  private var preGizmoSnapshot: List<RobloxInstance>? = null
   private var nextLogId = 1L
   private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -921,6 +922,71 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun toggleModelSelectionMode() {
+    val nextWhole = !_uiState.value.settings.selectModelsWhole
+    updateSettings { it.copy(selectModelsWhole = nextWhole) }
+    showToast(if (nextWhole) "Taps select whole models again" else "Taps select individual parts directly")
+  }
+
+  fun pickInstanceFromViewport(pickedPartId: String?) {
+    val state = _uiState.value
+    if (pickedPartId == null) {
+      selectInstance("SVC_Workspace")
+      return
+    }
+    val root = state.document.rootServices
+    val picked = DataModelTreeOps.findById(root, pickedPartId)
+    if (picked == null || picked.locked) {
+      selectInstance("SVC_Workspace")
+      return
+    }
+    val resolvedId =
+      if (state.settings.selectModelsWhole) {
+        DataModelTreeOps.findTopModelAncestorId(root, pickedPartId) ?: pickedPartId
+      } else {
+        pickedPartId
+      }
+    selectInstance(resolvedId)
+  }
+
+  fun beginGizmoTransform() {
+    if (preGizmoSnapshot == null) {
+      preGizmoSnapshot = _uiState.value.document.rootServices
+    }
+  }
+
+  fun applyGizmoTransformFrame(updatedById: Map<String, RobloxInstance>) {
+    if (updatedById.isEmpty()) return
+    _uiState.update { state ->
+      val nextTree =
+        DataModelTreeOps.updateNodes(state.document.rootServices, updatedById.keys) { existing ->
+          updatedById[existing.id] ?: existing
+        }
+      state.copy(document = state.document.copy(rootServices = nextTree))
+    }
+  }
+
+  fun commitGizmoTransform(description: String) {
+    val before = preGizmoSnapshot ?: return
+    preGizmoSnapshot = null
+    val current = _uiState.value.document.rootServices
+    if (before == current) return
+    if (_uiState.value.isPlaytesting) {
+      logOutput("[Playtest] $description", OutputLogLevel.Info)
+      return
+    }
+    undoStack.addLast(before)
+    if (undoStack.size > 40) undoStack.removeFirst()
+    redoStack.clear()
+    _uiState.update {
+      it.copy(
+        canUndo = undoStack.isNotEmpty(),
+        canRedo = false,
+      )
+    }
+    logOutput(description, OutputLogLevel.Info)
+  }
+
   fun selectChildren(parentId: String) {
     val parent = DataModelTreeOps.findById(_uiState.value.document.rootServices, parentId) ?: return
     if (parent.children.isEmpty()) {
@@ -1495,15 +1561,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun moveCameraLocal(rightInput: Float, forwardInput: Float, upInput: Float) {
     val cam = _uiState.value.camera
-    val speed = 0.65f * _uiState.value.settings.flySpeedMultiplier
+    val speed = 0.75f * _uiState.value.settings.flySpeedMultiplier
     val yawRad = Math.toRadians(cam.yawDeg.toDouble())
-    val fwdX = (-kotlin.math.sin(yawRad)).toFloat()
-    val fwdZ = (-kotlin.math.cos(yawRad)).toFloat()
+    val pitchRad = Math.toRadians(cam.pitchDeg.toDouble())
+    val cosP = kotlin.math.cos(pitchRad).toFloat()
+    val fwdX = (-kotlin.math.sin(yawRad) * cosP).toFloat()
+    val fwdY = (-kotlin.math.sin(pitchRad)).toFloat()
+    val fwdZ = (-kotlin.math.cos(yawRad) * cosP).toFloat()
     val rightX = kotlin.math.cos(yawRad).toFloat()
     val rightZ = (-kotlin.math.sin(yawRad)).toFloat()
     val dx = (rightX * rightInput + fwdX * forwardInput) * speed
+    val dy = (fwdY * forwardInput + upInput) * speed
     val dz = (rightZ * rightInput + fwdZ * forwardInput) * speed
-    val dy = upInput * speed
     _uiState.update {
       it.copy(camera = cam.copy(target = cam.target + Vector3(dx, dy, dz)))
     }

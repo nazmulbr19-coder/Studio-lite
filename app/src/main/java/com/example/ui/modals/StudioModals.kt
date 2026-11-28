@@ -696,7 +696,7 @@ fun FlySpeedModal(
       modifier = Modifier.padding(20.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("Camera Fly Speed", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
+      Text("Fly speed", style = MaterialTheme.typography.titleLarge, color = StudioTextPrimary)
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         speeds.chunked(4).forEach { row ->
           Row(
