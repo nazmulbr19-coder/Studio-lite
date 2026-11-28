@@ -1,0 +1,6 @@
+{
+  "name": "Mobile Studio",
+  "description": "Mobile Studio v2.5 — 3D Studio & Experience Builder for Android with Roblox Studio Explorer, Properties, Ribbon, Dockable Windows, and .rbxl/.rbxm support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

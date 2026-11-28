@@ -1,0 +1,154 @@
+package com.example.engine
+
+import java.util.UUID
+
+/**
+ * Canonical Roblox Studio Instance hierarchy node.
+ */
+data class RobloxInstance(
+  val id: String = "RBX_" + UUID.randomUUID().toString().take(8).uppercase(),
+  val className: String,
+  val name: String,
+  val isService: Boolean = false,
+  val children: List<RobloxInstance> = emptyList(),
+  // Transform & BasePart properties
+  val position: Vector3 = Vector3(0f, 0.5f, 0f),
+  val size: Vector3 = Vector3(4f, 1f, 2f),
+  val orientation: Vector3 = Vector3.Zero,
+  val shape: PartType = PartType.Block,
+  // Appearance
+  val color: Color3 = BrickColor.MediumStoneGrey.color3,
+  val brickColorName: String = BrickColor.MediumStoneGrey.name,
+  val material: RobloxMaterial = RobloxMaterial.Plastic,
+  val transparency: Float = 0f,
+  val reflectance: Float = 0f,
+  val castShadow: Boolean = true,
+  // Behavior / Physics
+  val anchored: Boolean = false,
+  val canCollide: Boolean = true,
+  val locked: Boolean = false,
+  // Surfaces
+  val topSurface: SurfaceType = SurfaceType.Smooth,
+  val bottomSurface: SurfaceType = SurfaceType.Smooth,
+  val frontSurface: SurfaceType = SurfaceType.Smooth,
+  val backSurface: SurfaceType = SurfaceType.Smooth,
+  val leftSurface: SurfaceType = SurfaceType.Smooth,
+  val rightSurface: SurfaceType = SurfaceType.Smooth,
+  // SpawnLocation / Texture / Decal / Script / Lighting / UI extras
+  val attributes: Map<String, String> = emptyMap(),
+) {
+  val isBasePart: Boolean
+    get() =
+      className == "Part" ||
+        className == "WedgePart" ||
+        className == "CornerWedgePart" ||
+        className == "TrussPart" ||
+        className == "SpawnLocation" ||
+        className == "Seat" ||
+        className == "VehicleSeat"
+
+  fun deepCopyWithNewIds(): RobloxInstance =
+    copy(
+      id = "RBX_" + UUID.randomUUID().toString().take(8).uppercase(),
+      children = children.map { it.deepCopyWithNewIds() },
+    )
+}
+
+data class PlaceDocument(
+  val id: String = UUID.randomUUID().toString(),
+  val title: String = "Baseplate",
+  val templateType: PlaceTemplateType = PlaceTemplateType.Baseplate,
+  val avatarType: GameAvatarType = GameAvatarType.R15,
+  val rootServices: List<RobloxInstance> = PlaceTemplates.create(PlaceTemplateType.Baseplate),
+  val filePath: String? = null,
+  val lastModifiedEpochMs: Long = System.currentTimeMillis(),
+)
+
+object DataModelTreeOps {
+  fun findById(nodes: List<RobloxInstance>, id: String?): RobloxInstance? {
+    if (id == null) return null
+    for (node in nodes) {
+      if (node.id == id) return node
+      val found = findById(node.children, id)
+      if (found != null) return found
+    }
+    return null
+  }
+
+  fun findService(nodes: List<RobloxInstance>, serviceName: String): RobloxInstance? =
+    nodes.firstOrNull { it.className == serviceName || it.name == serviceName }
+
+  fun findParentId(
+    nodes: List<RobloxInstance>,
+    targetId: String,
+    parentId: String? = null,
+  ): String? {
+    for (node in nodes) {
+      if (node.id == targetId) return parentId
+      val nested = findParentId(node.children, targetId, node.id)
+      if (nested != null) return nested
+    }
+    return null
+  }
+
+  fun updateNode(
+    nodes: List<RobloxInstance>,
+    targetId: String,
+    transform: (RobloxInstance) -> RobloxInstance,
+  ): List<RobloxInstance> =
+    nodes.map { node ->
+      if (node.id == targetId) {
+        transform(node)
+      } else if (node.children.isNotEmpty()) {
+        node.copy(children = updateNode(node.children, targetId, transform))
+      } else {
+        node
+      }
+    }
+
+  fun addChild(
+    nodes: List<RobloxInstance>,
+    parentId: String,
+    child: RobloxInstance,
+  ): List<RobloxInstance> =
+    updateNode(nodes, parentId) { parent ->
+      parent.copy(children = parent.children + child)
+    }
+
+  fun removeNode(nodes: List<RobloxInstance>, targetId: String): List<RobloxInstance> =
+    nodes
+      .filterNot { it.id == targetId && !it.isService }
+      .map { node ->
+        if (node.children.isNotEmpty()) {
+          node.copy(children = removeNode(node.children, targetId))
+        } else {
+          node
+        }
+      }
+
+  fun collectAllParts(nodes: List<RobloxInstance>): List<RobloxInstance> {
+    val result = mutableListOf<RobloxInstance>()
+    fun walk(list: List<RobloxInstance>) {
+      for (item in list) {
+        if (item.isBasePart) result.add(item)
+        if (item.children.isNotEmpty()) walk(item.children)
+      }
+    }
+    walk(nodes)
+    return result
+  }
+
+  fun collectExpandableIds(nodes: List<RobloxInstance>): Set<String> {
+    val ids = mutableSetOf<String>()
+    fun walk(list: List<RobloxInstance>) {
+      for (item in list) {
+        if (item.children.isNotEmpty()) {
+          ids.add(item.id)
+          walk(item.children)
+        }
+      }
+    }
+    walk(nodes)
+    return ids
+  }
+}

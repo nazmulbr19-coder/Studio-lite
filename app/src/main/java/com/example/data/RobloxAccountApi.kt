@@ -1,0 +1,242 @@
+package com.example.data
+
+import com.example.engine.PlaceTemplateType
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Integrates with real Roblox APIs:
+ * - Users v1 (username lookup)
+ * - Thumbnails v1 (avatar headshots + universe game icons)
+ * - Games v2 (user games & group games)
+ * - Groups v2 (user groups)
+ */
+class RobloxAccountApi {
+
+  private val client = OkHttpClient()
+  private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+  suspend fun lookupUserByUsername(username: String): Result<RobloxAccountProfile> =
+    withContext(Dispatchers.IO) {
+      val clean = username.trim().removePrefix("@")
+      if (clean.isEmpty()) {
+        return@withContext Result.failure(IllegalArgumentException("Enter a Roblox username."))
+      }
+
+      try {
+        val bodyJson =
+          JSONObject()
+            .put("usernames", JSONArray().put(clean))
+            .put("excludeBannedUsers", true)
+            .toString()
+
+        val req =
+          Request.Builder()
+            .url("https://users.roblox.com/v1/usernames/users")
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) {
+            return@withContext Result.failure(IOException("Roblox API returned HTTP ${resp.code}"))
+          }
+          val raw = resp.body?.string().orEmpty()
+          val data = JSONObject(raw).optJSONArray("data")
+          if (data == null || data.length() == 0) {
+            return@withContext Result.failure(
+              IllegalArgumentException("Roblox user @$clean not found.")
+            )
+          }
+          val userObj = data.getJSONObject(0)
+          val id = userObj.getLong("id")
+          val resolvedName = userObj.getString("name")
+          val displayName = userObj.optString("displayName", resolvedName)
+          val avatarUrl = fetchAvatarHeadshotPublic(id)
+          Result.success(
+            RobloxAccountProfile(
+              userId = id,
+              username = resolvedName,
+              displayName = displayName,
+              avatarUrl = avatarUrl,
+              isVerifiedOnline = true,
+            )
+          )
+        }
+      } catch (e: Exception) {
+        Result.failure(e)
+      }
+    }
+
+  fun fetchAvatarHeadshotPublic(userId: Long): String? {
+    return try {
+      val url =
+        "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$userId&size=150x150&format=Png&isCircular=false"
+      val req = Request.Builder().url(url).get().build()
+      client.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return null
+        val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
+        if (arr != null && arr.length() > 0) {
+          arr.getJSONObject(0).optString("imageUrl").takeIf { it.isNotBlank() }
+        } else {
+          null
+        }
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun fetchUniverseIcons(universeIds: List<Long>): Map<Long, String> {
+    if (universeIds.isEmpty()) return emptyMap()
+    return try {
+      val joined = universeIds.distinct().take(30).joinToString(",")
+      val url =
+        "https://thumbnails.roblox.com/v1/games/icons?universeIds=$joined&size=256x256&format=Png&isCircular=false"
+      val req = Request.Builder().url(url).get().build()
+      client.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return emptyMap()
+        val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return emptyMap()
+        buildMap {
+          for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val targetId = obj.optLong("targetId")
+            val imageUrl = obj.optString("imageUrl")
+            if (targetId > 0L && imageUrl.isNotBlank()) put(targetId, imageUrl)
+          }
+        }
+      }
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
+  suspend fun fetchUserPublicGames(userId: Long, accessToken: String? = null): List<CloudPlaceItem> =
+    withContext(Dispatchers.IO) {
+      if (userId <= 0L) return@withContext emptyList()
+      try {
+        val url = "https://games.roblox.com/v2/users/$userId/games?accessFilter=2&limit=25&sortOrder=Desc"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!accessToken.isNullOrBlank()) {
+          reqBuilder.header("Authorization", "Bearer $accessToken")
+        }
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+          if (!resp.isSuccessful) return@withContext emptyList()
+          val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
+            ?: return@withContext emptyList()
+          val rawItems = mutableListOf<Triple<Long, String, String>>()
+          val rootPlaceIds = mutableMapOf<Long, Long>()
+          for (i in 0 until data.length()) {
+            val item = data.getJSONObject(i)
+            val universeId = item.optLong("id")
+            val name = item.optString("name", "Untitled Experience")
+            val updatedIso = item.optString("updated", "")
+            val rootPlaceId = item.optJSONObject("rootPlace")?.optLong("id") ?: 0L
+            if (rootPlaceId > 0L) rootPlaceIds[universeId] = rootPlaceId
+            rawItems.add(Triple(universeId, name, formatUpdatedDate(updatedIso)))
+          }
+          val icons = fetchUniverseIcons(rawItems.map { it.first })
+          rawItems.map { (universeId, name, updatedLabel) ->
+            CloudPlaceItem(
+              id = "RBX_CLOUD_$universeId",
+              name = name,
+              ownerLabel = "My Experience",
+              updatedLabel = updatedLabel,
+              templateType = PlaceTemplateType.Baseplate,
+              thumbnailUrl = icons[universeId],
+              rootPlaceId = rootPlaceIds[universeId],
+            )
+          }
+        }
+      } catch (_: Exception) {
+        emptyList()
+      }
+    }
+
+  suspend fun fetchUserGroupGames(userId: Long, accessToken: String? = null): List<CloudPlaceItem> =
+    withContext(Dispatchers.IO) {
+      if (userId <= 0L) return@withContext emptyList()
+      try {
+        val groupsReq =
+          Request.Builder()
+            .url("https://groups.roblox.com/v2/users/$userId/groups/roles")
+            .get()
+            .build()
+        val groups = mutableListOf<Pair<Long, String>>()
+        client.newCall(groupsReq).execute().use { resp ->
+          if (!resp.isSuccessful) return@withContext emptyList()
+          val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
+            ?: return@withContext emptyList()
+          for (i in 0 until arr.length().coerceAtMost(6)) {
+            val groupObj = arr.getJSONObject(i).optJSONObject("group") ?: continue
+            val gId = groupObj.optLong("id")
+            val gName = groupObj.optString("name", "Group")
+            if (gId > 0L) groups.add(gId to gName)
+          }
+        }
+
+        val collected = mutableListOf<CloudPlaceItem>()
+        val universeIds = mutableListOf<Long>()
+        for ((gId, gName) in groups) {
+          val gamesReqBuilder =
+            Request.Builder()
+              .url("https://games.roblox.com/v2/groups/$gId/gamesV2?accessFilter=2&limit=10&sortOrder=Desc")
+              .get()
+          if (!accessToken.isNullOrBlank()) {
+            gamesReqBuilder.header("Authorization", "Bearer $accessToken")
+          }
+          client.newCall(gamesReqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use
+            val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use
+            for (i in 0 until arr.length()) {
+              val item = arr.getJSONObject(i)
+              val uId = item.optLong("id")
+              val name = item.optString("name", "Group Place")
+              val updated = formatUpdatedDate(item.optString("updated", ""))
+              val rootPlaceId = item.optJSONObject("rootPlace")?.optLong("id")
+              universeIds.add(uId)
+              collected.add(
+                CloudPlaceItem(
+                  id = "RBX_GROUP_${gId}_$uId",
+                  name = name,
+                  ownerLabel = gName,
+                  updatedLabel = updated,
+                  templateType = PlaceTemplateType.Baseplate,
+                  rootPlaceId = rootPlaceId,
+                  isGroupGame = true,
+                )
+              )
+            }
+          }
+        }
+        val icons = fetchUniverseIcons(universeIds)
+        collected.map { item ->
+          val uId = item.id.substringAfterLast("_").toLongOrNull()
+          item.copy(thumbnailUrl = uId?.let { icons[it] })
+        }
+      } catch (_: Exception) {
+        emptyList()
+      }
+    }
+
+  private fun formatUpdatedDate(iso: String): String {
+    if (iso.isBlank()) return "Updated Recently"
+    return try {
+      val clean = iso.take(10)
+      val inFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+      val outFmt = SimpleDateFormat("MMM d, yyyy", Locale.US)
+      val parsed = inFmt.parse(clean)
+      if (parsed != null) "Updated ${outFmt.format(parsed)}" else "Updated $clean"
+    } catch (_: Exception) {
+      "Updated ${iso.take(10)}"
+    }
+  }
+}

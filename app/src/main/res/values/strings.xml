@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Mobile Studio</string>
+    <string name="studio_version_label">Mobile Studio v2.5</string>
+    <string name="action_new_baseplate">New Baseplate</string>
+    <string name="action_open_file">Open File</string>
+    <string name="action_close">CLOSE</string>
+    <string name="action_cancel">CANCEL</string>
+    <string name="action_set">SET</string>
+    <string name="recent_hint">Places and files you opened lately. Long-press one to remove it.</string>
+    <string name="guest_subtitle">Use without an account</string>
+    <string name="error_select_part_first">Select a part first</string>
+    <string name="toast_select_models_again">Taps select whole models again</string>
+    <string name="toast_select_parts_directly">Taps select individual parts directly</string>
+</resources>
+
