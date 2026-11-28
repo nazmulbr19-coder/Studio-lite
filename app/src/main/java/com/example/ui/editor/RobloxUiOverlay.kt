@@ -6,12 +6,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -137,12 +143,207 @@ fun RobloxUiOverlay(
 }
 
 @Composable
+fun RenderGuiTreeContainer(
+  rootNode: RobloxInstance,
+  onButtonClick: (RobloxInstance) -> Unit,
+  onTextChange: (RobloxInstance, String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val wDp = maxWidth
+    val hDp = maxHeight
+    val children =
+      rootNode.children
+        .filter { it.className in RENDERABLE_GUI_CLASSES }
+        .sortedBy { it.attributes["ZIndex"]?.toIntOrNull() ?: 1 }
+    val listLayout = rootNode.children.firstOrNull { it.className == "UIListLayout" }
+    val gridLayout = rootNode.children.firstOrNull { it.className == "UIGridLayout" }
+    RenderGuiChildrenWithLayout(
+      children = children,
+      listLayout = listLayout,
+      gridLayout = gridLayout,
+      parentWidthDp = wDp,
+      parentHeightDp = hDp,
+      selectedIds = emptySet(),
+      isPlaytesting = true,
+      isLayoutChild = listLayout != null || gridLayout != null,
+      onSelectGui = {},
+      onBeginGuiTransform = {},
+      onUpdateGuiInstance = { updated ->
+        val txt = updated.attributes["Text"] ?: ""
+        onTextChange(updated, txt)
+      },
+      onCommitGuiTransform = {},
+      onPlaytestButtonClick = onButtonClick,
+    )
+  }
+}
+
+@Composable
+private fun RenderGuiChildrenWithLayout(
+  children: List<RobloxInstance>,
+  listLayout: RobloxInstance?,
+  gridLayout: RobloxInstance?,
+  parentWidthDp: Dp,
+  parentHeightDp: Dp,
+  selectedIds: Set<String>,
+  isPlaytesting: Boolean,
+  isLayoutChild: Boolean,
+  onSelectGui: (String) -> Unit,
+  onBeginGuiTransform: () -> Unit,
+  onUpdateGuiInstance: (RobloxInstance) -> Unit,
+  onCommitGuiTransform: (String) -> Unit,
+  onPlaytestButtonClick: (RobloxInstance) -> Unit,
+) {
+  val ordered =
+    remember(children, listLayout, gridLayout) {
+      val sortMode = (listLayout ?: gridLayout)?.attributes?.get("SortOrder") ?: "LayoutOrder"
+      when {
+        sortMode.equals("Name", true) -> children.sortedBy { it.name.lowercase() }
+        sortMode.equals("LayoutOrder", true) -> children.sortedBy { it.attributes["LayoutOrder"]?.toIntOrNull() ?: 0 }
+        else -> children
+      }
+    }
+
+  if (listLayout != null) {
+    val fillDir = listLayout.attributes["FillDirection"] ?: "Vertical"
+    val (_, padPx) = parseUdim(listLayout.attributes["Padding"], 0f, 6f)
+    val padDp = max(0f, padPx).dp
+    val hAlignStr = (listLayout.attributes["HorizontalAlignment"] ?: "Left").lowercase()
+    val vAlignStr = (listLayout.attributes["VerticalAlignment"] ?: "Top").lowercase()
+
+    if (fillDir.equals("Horizontal", true)) {
+      val vAlign = when (vAlignStr) {
+        "center" -> Alignment.CenterVertically
+        "bottom" -> Alignment.Bottom
+        else -> Alignment.Top
+      }
+      val hArr = when (hAlignStr) {
+        "center" -> Arrangement.spacedBy(padDp, Alignment.CenterHorizontally)
+        "right" -> Arrangement.spacedBy(padDp, Alignment.End)
+        else -> Arrangement.spacedBy(padDp, Alignment.Start)
+      }
+      Row(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = hArr,
+        verticalAlignment = vAlign,
+      ) {
+        ordered.forEach { child ->
+          RenderGuiNode(
+            node = child,
+            parentWidthDp = parentWidthDp,
+            parentHeightDp = parentHeightDp,
+            selectedIds = selectedIds,
+            isPlaytesting = isPlaytesting,
+            useFlowLayout = true,
+            onSelectGui = onSelectGui,
+            onBeginGuiTransform = onBeginGuiTransform,
+            onUpdateGuiInstance = onUpdateGuiInstance,
+            onCommitGuiTransform = onCommitGuiTransform,
+            onPlaytestButtonClick = onPlaytestButtonClick,
+          )
+        }
+      }
+    } else {
+      val hAlign = when (hAlignStr) {
+        "center" -> Alignment.CenterHorizontally
+        "right" -> Alignment.End
+        else -> Alignment.Start
+      }
+      val vArr = when (vAlignStr) {
+        "center" -> Arrangement.spacedBy(padDp, Alignment.CenterVertically)
+        "bottom" -> Arrangement.spacedBy(padDp, Alignment.Bottom)
+        else -> Arrangement.spacedBy(padDp, Alignment.Top)
+      }
+      Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = vArr,
+        horizontalAlignment = hAlign,
+      ) {
+        ordered.forEach { child ->
+          RenderGuiNode(
+            node = child,
+            parentWidthDp = parentWidthDp,
+            parentHeightDp = parentHeightDp,
+            selectedIds = selectedIds,
+            isPlaytesting = isPlaytesting,
+            useFlowLayout = true,
+            onSelectGui = onSelectGui,
+            onBeginGuiTransform = onBeginGuiTransform,
+            onUpdateGuiInstance = onUpdateGuiInstance,
+            onCommitGuiTransform = onCommitGuiTransform,
+            onPlaytestButtonClick = onPlaytestButtonClick,
+          )
+        }
+      }
+    }
+  } else if (gridLayout != null) {
+    val cellSize = parseUdim2(gridLayout.attributes["CellSize"], UDim2Parsed(0f, 90f, 0f, 64f))
+    val cellPad = parseUdim2(gridLayout.attributes["CellPadding"], UDim2Parsed(0f, 6f, 0f, 6f))
+    val cellW = max(24f, cellSize.xScale * parentWidthDp.value + cellSize.xOffset)
+    val cellH = max(24f, cellSize.yScale * parentHeightDp.value + cellSize.yOffset)
+    val gapX = max(2f, cellPad.xOffset.toFloat())
+    val gapY = max(2f, cellPad.yOffset.toFloat())
+    val cols = max(1, ((parentWidthDp.value + gapX) / (cellW + gapX)).toInt())
+    Column(
+      modifier = Modifier.fillMaxSize(),
+      verticalArrangement = Arrangement.spacedBy(gapY.dp),
+    ) {
+      ordered.chunked(cols).forEach { rowItems ->
+        Row(horizontalArrangement = Arrangement.spacedBy(gapX.dp)) {
+          rowItems.forEach { child ->
+            Box(modifier = Modifier.size(cellW.dp, cellH.dp)) {
+              RenderGuiNode(
+                node = child,
+                parentWidthDp = cellW.dp,
+                parentHeightDp = cellH.dp,
+                selectedIds = selectedIds,
+                isPlaytesting = isPlaytesting,
+                useFlowLayout = true,
+                forcedWidthDp = cellW.dp,
+                forcedHeightDp = cellH.dp,
+                onSelectGui = onSelectGui,
+                onBeginGuiTransform = onBeginGuiTransform,
+                onUpdateGuiInstance = onUpdateGuiInstance,
+                onCommitGuiTransform = onCommitGuiTransform,
+                onPlaytestButtonClick = onPlaytestButtonClick,
+              )
+            }
+          }
+        }
+      }
+    }
+  } else {
+    Box(modifier = Modifier.fillMaxSize()) {
+      ordered.forEach { child ->
+        RenderGuiNode(
+          node = child,
+          parentWidthDp = parentWidthDp,
+          parentHeightDp = parentHeightDp,
+          selectedIds = selectedIds,
+          isPlaytesting = isPlaytesting,
+          useFlowLayout = isLayoutChild,
+          onSelectGui = onSelectGui,
+          onBeginGuiTransform = onBeginGuiTransform,
+          onUpdateGuiInstance = onUpdateGuiInstance,
+          onCommitGuiTransform = onCommitGuiTransform,
+          onPlaytestButtonClick = onPlaytestButtonClick,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun RenderGuiNode(
   node: RobloxInstance,
   parentWidthDp: Dp,
   parentHeightDp: Dp,
   selectedIds: Set<String>,
   isPlaytesting: Boolean,
+  useFlowLayout: Boolean = false,
+  forcedWidthDp: Dp? = null,
+  forcedHeightDp: Dp? = null,
   onSelectGui: (String) -> Unit,
   onBeginGuiTransform: () -> Unit,
   onUpdateGuiInstance: (RobloxInstance) -> Unit,
@@ -157,8 +358,8 @@ private fun RenderGuiNode(
   val posUdim = parseUdim2(node.attributes["Position"], UDim2Parsed(0f, 0f, 0f, 0f))
   val (anchorX, anchorY) = parseVec2(node.attributes["AnchorPoint"], 0f, 0f)
 
-  val widthDpVal = max(18f, sizeUdim.xScale * parentWidthDp.value + sizeUdim.xOffset)
-  val heightDpVal = max(18f, sizeUdim.yScale * parentHeightDp.value + sizeUdim.yOffset)
+  val widthDpVal = forcedWidthDp?.value ?: max(18f, sizeUdim.xScale * parentWidthDp.value + sizeUdim.xOffset)
+  val heightDpVal = forcedHeightDp?.value ?: max(18f, sizeUdim.yScale * parentHeightDp.value + sizeUdim.yOffset)
   val leftDpVal = posUdim.xScale * parentWidthDp.value + posUdim.xOffset - anchorX * widthDpVal
   val topDpVal = posUdim.yScale * parentHeightDp.value + posUdim.yOffset - anchorY * heightDpVal
 
@@ -264,10 +465,13 @@ private fun RenderGuiNode(
       Modifier
     }
 
+  val positionMod =
+    if (useFlowLayout) Modifier
+    else Modifier.offset(x = leftDpVal.dp, y = topDpVal.dp)
+
   Box(
     modifier =
-      Modifier
-        .offset(x = leftDpVal.dp, y = topDpVal.dp)
+      positionMod
         .size(width = widthDpVal.dp, height = heightDpVal.dp)
         .graphicsLayer { alpha = groupAlpha }
         .then(if (clips || node.className == "CanvasGroup") Modifier.clip(shape) else Modifier.clipToBounds())
@@ -389,43 +593,23 @@ private fun RenderGuiNode(
             dir.equals("XY", true) -> contentBoxMod.verticalScroll(vScroll).horizontalScroll(hScroll)
             else -> contentBoxMod.verticalScroll(vScroll)
           }
+        val childListLayout = node.children.firstOrNull { it.className == "UIListLayout" }
+        val childGridLayout = node.children.firstOrNull { it.className == "UIGridLayout" }
+        val scrollChildren =
+          node.children
+            .filter { it.className in RENDERABLE_GUI_CLASSES }
+            .sortedBy { it.attributes["ZIndex"]?.toIntOrNull() ?: 1 }
         Box(modifier = scrollMod) {
-          Box(modifier = Modifier.size(canvasW, canvasH)) {
-            node.children
-              .filter { it.className in RENDERABLE_GUI_CLASSES }
-              .sortedBy { it.attributes["ZIndex"]?.toIntOrNull() ?: 1 }
-              .forEach { child ->
-                RenderGuiNode(
-                  node = child,
-                  parentWidthDp = canvasW,
-                  parentHeightDp = canvasH,
-                  selectedIds = selectedIds,
-                  isPlaytesting = isPlaytesting,
-                  onSelectGui = onSelectGui,
-                  onBeginGuiTransform = onBeginGuiTransform,
-                  onUpdateGuiInstance = onUpdateGuiInstance,
-                  onCommitGuiTransform = onCommitGuiTransform,
-                  onPlaytestButtonClick = onPlaytestButtonClick,
-                )
-              }
-          }
-        }
-      }
-    }
-
-    // Render child GuiObjects for non-ScrollingFrame containers
-    if (node.className != "ScrollingFrame") {
-      Box(modifier = contentBoxMod) {
-        node.children
-          .filter { it.className in RENDERABLE_GUI_CLASSES }
-          .sortedBy { it.attributes["ZIndex"]?.toIntOrNull() ?: 1 }
-          .forEach { child ->
-            RenderGuiNode(
-              node = child,
-              parentWidthDp = innerWidthDp,
-              parentHeightDp = innerHeightDp,
+          Box(modifier = Modifier.width(canvasW).then(if (childListLayout == null && childGridLayout == null) Modifier.height(canvasH) else Modifier)) {
+            RenderGuiChildrenWithLayout(
+              children = scrollChildren,
+              listLayout = childListLayout,
+              gridLayout = childGridLayout,
+              parentWidthDp = canvasW,
+              parentHeightDp = canvasH,
               selectedIds = selectedIds,
               isPlaytesting = isPlaytesting,
+              isLayoutChild = childListLayout != null || childGridLayout != null,
               onSelectGui = onSelectGui,
               onBeginGuiTransform = onBeginGuiTransform,
               onUpdateGuiInstance = onUpdateGuiInstance,
@@ -433,6 +617,34 @@ private fun RenderGuiNode(
               onPlaytestButtonClick = onPlaytestButtonClick,
             )
           }
+        }
+      }
+    }
+
+    // Render child GuiObjects for non-ScrollingFrame containers
+    if (node.className != "ScrollingFrame") {
+      val childListLayout = node.children.firstOrNull { it.className == "UIListLayout" }
+      val childGridLayout = node.children.firstOrNull { it.className == "UIGridLayout" }
+      val childGuis =
+        node.children
+          .filter { it.className in RENDERABLE_GUI_CLASSES }
+          .sortedBy { it.attributes["ZIndex"]?.toIntOrNull() ?: 1 }
+      Box(modifier = contentBoxMod) {
+        RenderGuiChildrenWithLayout(
+          children = childGuis,
+          listLayout = childListLayout,
+          gridLayout = childGridLayout,
+          parentWidthDp = innerWidthDp,
+          parentHeightDp = innerHeightDp,
+          selectedIds = selectedIds,
+          isPlaytesting = isPlaytesting,
+          isLayoutChild = childListLayout != null || childGridLayout != null,
+          onSelectGui = onSelectGui,
+          onBeginGuiTransform = onBeginGuiTransform,
+          onUpdateGuiInstance = onUpdateGuiInstance,
+          onCommitGuiTransform = onCommitGuiTransform,
+          onPlaytestButtonClick = onPlaytestButtonClick,
+        )
       }
     }
 

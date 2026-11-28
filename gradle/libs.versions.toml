@@ -42,6 +42,7 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 lz4Java = "1.8.0"
 zstdJni = "1.5.6-7"
+luajJse = "3.0.1"
 
 
 [libraries]
@@ -98,6 +99,7 @@ androidx-credentials-play-services = { group = "androidx.credentials", name = "c
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 lz4-java = { group = "org.lz4", name = "lz4-java", version.ref = "lz4Java" }
 zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
+luaj-jse = { group = "org.luaj", name = "luaj-jse", version.ref = "luajJse" }
 
 
 [plugins]

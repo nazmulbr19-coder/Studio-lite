@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,13 +13,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -31,7 +37,10 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Groups
@@ -51,6 +60,7 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,12 +84,21 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.data.InstalledPlugin
 import com.example.data.OutputLogEntry
+import com.example.data.OutputLogFilter
+import com.example.data.ToolboxCatalogItem
+import com.example.data.ToolboxCategory
+import com.example.data.ToolboxPriceFilter
+import com.example.data.ToolboxTab
 import com.example.engine.OutputLogLevel
 import com.example.engine.PartType
 import com.example.engine.RobloxInstance
@@ -86,6 +106,7 @@ import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioBlueBright
 import com.example.ui.theme.StudioBluePrimary
+import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioPanelBorder
 import com.example.ui.theme.StudioPlayGreen
 import com.example.ui.theme.StudioStopRed
@@ -122,6 +143,7 @@ fun ExplorerPanelContent(
   onUngroup: (String) -> Unit,
   onZoomTo: (String) -> Unit,
   onExportSelection: (String) -> Unit,
+  onEditScript: (String) -> Unit = {},
 ) {
   val flatRows =
     remember(services, expandedIds, searchQuery) {
@@ -244,6 +266,7 @@ fun ExplorerPanelContent(
           onUngroup = { onUngroup(node.id) },
           onZoomTo = { onZoomTo(node.id) },
           onExportSelection = { onExportSelection(node.id) },
+          onEditScript = { onEditScript(node.id) },
         )
       }
     }
@@ -274,6 +297,7 @@ private fun ExplorerRow(
   onUngroup: () -> Unit,
   onZoomTo: () -> Unit,
   onExportSelection: () -> Unit,
+  onEditScript: () -> Unit,
 ) {
   var showMenu by remember { mutableStateOf(false) }
   val (icon, iconTint) = classIconAndTint(node.className)
@@ -323,6 +347,16 @@ private fun ExplorerRow(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
       )
+      if (node.className == "Script" || node.className == "LocalScript" || node.className == "ModuleScript") {
+        IconButton(onClick = onEditScript, modifier = Modifier.size(22.dp)) {
+          Icon(
+            imageVector = Icons.Default.Edit,
+            contentDescription = "Edit Script",
+            tint = Color(0xFF4ADE80),
+            modifier = Modifier.size(13.dp),
+          )
+        }
+      }
       IconButton(onClick = onInsertInto, modifier = Modifier.size(22.dp)) {
         Icon(
           imageVector = Icons.Default.Add,
@@ -334,6 +368,15 @@ private fun ExplorerRow(
     }
 
     DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+      if (node.className == "Script" || node.className == "LocalScript" || node.className == "ModuleScript") {
+        DropdownMenuItem(
+          text = { Text("Edit Script...", color = Color(0xFF4ADE80)) },
+          onClick = {
+            showMenu = false
+            onEditScript()
+          },
+        )
+      }
       DropdownMenuItem(
         text = { Text("Insert Object...") },
         onClick = {
@@ -492,23 +535,102 @@ internal fun classIconAndTint(className: String): Pair<ImageVector, Color> =
 @Composable
 fun OutputPanelContent(
   logs: List<OutputLogEntry>,
+  filter: OutputLogFilter = OutputLogFilter.All,
+  commandHistory: List<String> = emptyList(),
   focusCommandBarTick: Int = 0,
+  onSelectFilter: (OutputLogFilter) -> Unit = {},
   onClear: () -> Unit,
   onRunCommand: (String) -> Unit,
 ) {
   var cmd by remember { mutableStateOf("") }
+  var historyIdx by remember(commandHistory.size) { mutableIntStateOf(-1) }
   val focusRequester = remember { FocusRequester() }
+  val listState = rememberLazyListState()
+
+  val filteredLogs =
+    remember(logs, filter) {
+      when (filter) {
+        OutputLogFilter.All -> logs
+        OutputLogFilter.Messages -> logs.filter { it.level == OutputLogLevel.Info || it.level == OutputLogLevel.Print }
+        OutputLogFilter.Warnings -> logs.filter { it.level == OutputLogLevel.Warning }
+        OutputLogFilter.Errors -> logs.filter { it.level == OutputLogLevel.Error }
+      }
+    }
+
   LaunchedEffect(focusCommandBarTick) {
     if (focusCommandBarTick > 0) {
       runCatching { focusRequester.requestFocus() }
     }
   }
+  LaunchedEffect(filteredLogs.size) {
+    if (filteredLogs.isNotEmpty()) {
+      runCatching { listState.scrollToItem(filteredLogs.lastIndex) }
+    }
+  }
+
+  fun submitCmd() {
+    val clean = cmd.trim()
+    if (clean.isNotEmpty()) {
+      onRunCommand(clean)
+      cmd = ""
+      historyIdx = -1
+    }
+  }
+
   Column(modifier = Modifier.fillMaxSize().background(StudioBackground)) {
+    // Output Filter & Clear Strip
+    Row(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .background(StudioSurface)
+          .border(0.5.dp, StudioDivider)
+          .padding(horizontal = 6.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Row(
+        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        OutputLogFilter.entries.forEach { f ->
+          val active = f == filter
+          val count =
+            when (f) {
+              OutputLogFilter.All -> logs.size
+              OutputLogFilter.Messages -> logs.count { it.level == OutputLogLevel.Info || it.level == OutputLogLevel.Print }
+              OutputLogFilter.Warnings -> logs.count { it.level == OutputLogLevel.Warning }
+              OutputLogFilter.Errors -> logs.count { it.level == OutputLogLevel.Error }
+            }
+          Surface(
+            onClick = { onSelectFilter(f) },
+            color = if (active) StudioBluePrimary.copy(alpha = 0.25f) else StudioSurfaceVariant,
+            shape = RoundedCornerShape(10.dp),
+            modifier =
+              Modifier
+                .border(0.5.dp, if (active) StudioBlueBright else StudioPanelBorder, RoundedCornerShape(10.dp))
+                .testTag("output_filter_${f.name.lowercase()}"),
+          ) {
+            Text(
+              text = if (count > 0 && f != OutputLogFilter.All) "${f.label} ($count)" else f.label,
+              style = MaterialTheme.typography.labelSmall,
+              color = if (active) Color.White else StudioTextSecondary,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            )
+          }
+        }
+      }
+      IconButton(onClick = onClear, modifier = Modifier.size(24.dp).testTag("output_clear_btn")) {
+        Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Output", tint = StudioTextSecondary, modifier = Modifier.size(15.dp))
+      }
+    }
+
     LazyColumn(
+      state = listState,
       modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
       verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-      items(logs, key = { it.id }) { entry ->
+      items(filteredLogs, key = { it.id }) { entry ->
         val color =
           when (entry.level) {
             OutputLogLevel.Info -> StudioTextSecondary
@@ -519,18 +641,24 @@ fun OutputPanelContent(
         Text(
           text = "[${entry.timestamp}] ${entry.message}",
           style = MaterialTheme.typography.labelSmall,
+          fontFamily = JetBrainsMono,
           color = color,
         )
       }
     }
+
+    // Roblox Command Bar ("Run a command (Lua)") with history navigation
     Row(
-      modifier = Modifier.fillMaxWidth().background(StudioSurfaceVariant).padding(horizontal = 8.dp, vertical = 4.dp),
+      modifier = Modifier.fillMaxWidth().background(StudioSurfaceVariant).padding(horizontal = 6.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      Text(">", color = StudioBlueBright, fontFamily = JetBrainsMono, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp))
       BasicTextField(
         value = cmd,
         onValueChange = { cmd = it },
         singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { submitCmd() }),
         textStyle = TextStyle(color = StudioTextPrimary, fontSize = 12.sp, fontFamily = JetBrainsMono),
         cursorBrush = SolidColor(StudioBluePrimary),
         modifier =
@@ -544,17 +672,38 @@ fun OutputPanelContent(
           inner()
         },
       )
+      if (commandHistory.isNotEmpty()) {
+        IconButton(
+          onClick = {
+            val nextIdx = (historyIdx + 1).coerceAtMost(commandHistory.lastIndex)
+            historyIdx = nextIdx
+            cmd = commandHistory[commandHistory.lastIndex - nextIdx]
+          },
+          modifier = Modifier.size(26.dp),
+        ) {
+          Icon(Icons.Default.ExpandLess, contentDescription = "Previous command", tint = StudioTextSecondary, modifier = Modifier.size(16.dp))
+        }
+        IconButton(
+          onClick = {
+            val nextIdx = historyIdx - 1
+            if (nextIdx < 0) {
+              historyIdx = -1
+              cmd = ""
+            } else {
+              historyIdx = nextIdx
+              cmd = commandHistory[commandHistory.lastIndex - nextIdx]
+            }
+          },
+          modifier = Modifier.size(26.dp),
+        ) {
+          Icon(Icons.Default.ExpandMore, contentDescription = "Next command", tint = StudioTextSecondary, modifier = Modifier.size(16.dp))
+        }
+      }
       IconButton(
-        onClick = {
-          onRunCommand(cmd)
-          cmd = ""
-        },
-        modifier = Modifier.size(30.dp).testTag("output_command_send"),
+        onClick = { submitCmd() },
+        modifier = Modifier.size(28.dp).testTag("output_command_send"),
       ) {
         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Run command", tint = StudioBlueBright, modifier = Modifier.size(16.dp))
-      }
-      IconButton(onClick = onClear, modifier = Modifier.size(30.dp)) {
-        Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Output", tint = StudioTextSecondary, modifier = Modifier.size(16.dp))
       }
     }
   }
@@ -562,12 +711,27 @@ fun OutputPanelContent(
 
 @Composable
 fun ToolboxPanelContent(
+  activeTab: ToolboxTab = ToolboxTab.CreatorStore,
+  activeCategory: ToolboxCategory = ToolboxCategory.Models,
+  activePriceFilter: ToolboxPriceFilter = ToolboxPriceFilter.Any,
+  searchQuery: String = "",
+  catalogItems: List<ToolboxCatalogItem> = emptyList(),
+  isLoadingCatalog: Boolean = false,
+  catalogStatusMessage: String? = null,
+  catalogIsError: Boolean = false,
   importedModels: List<RobloxInstance> = emptyList(),
+  installedPlugins: List<InstalledPlugin> = emptyList(),
+  onSelectTab: (ToolboxTab) -> Unit = {},
+  onSelectCategory: (ToolboxCategory) -> Unit = {},
+  onSelectPriceFilter: (ToolboxPriceFilter) -> Unit = {},
+  onSearchQueryChange: (String) -> Unit = {},
+  onSearchSubmit: () -> Unit = {},
+  onSelectCatalogItem: (ToolboxCatalogItem) -> Unit = {},
   onInsertPart: (String, PartType?) -> Unit,
   onInsertCustomModel: (RobloxInstance) -> Unit = {},
+  onRunPlugin: (InstalledPlugin) -> Unit = {},
 ) {
-  var query by remember { mutableStateOf("") }
-  val catalog =
+  val partCatalog =
     remember {
       listOf(
         Triple("Part (Block)", "Part", PartType.Block),
@@ -577,68 +741,319 @@ fun ToolboxPanelContent(
         Triple("CornerWedgePart", "CornerWedgePart", PartType.CornerWedge),
         Triple("TrussPart", "TrussPart", null),
         Triple("SpawnLocation", "SpawnLocation", null),
-        Triple("Script", "Script", null),
-        Triple("LocalScript", "LocalScript", null),
-        Triple("ScreenGui", "ScreenGui", null),
+        Triple("Seat", "Seat", null),
+        Triple("VehicleSeat", "VehicleSeat", null),
       )
     }
-  val filtered =
-    remember(query) {
-      if (query.isBlank()) catalog else catalog.filter { it.first.contains(query, true) }
-    }
-  val filteredImported =
-    remember(query, importedModels) {
-      if (query.isBlank()) importedModels else importedModels.filter { it.name.contains(query, true) }
+  val objectCatalog =
+    remember {
+      listOf(
+        "Script" to "Server-side Luau Script",
+        "LocalScript" to "Client-side Luau LocalScript",
+        "ModuleScript" to "Reusable ModuleScript",
+        "ScreenGui" to "Root 2D UI container",
+        "Model" to "3D Model container",
+        "Folder" to "Hierarchy folder",
+        "PointLight" to "Omnidirectional point light",
+        "ParticleEmitter" to "3D particle effect emitter",
+        "Attachment" to "Part attachment pivot point",
+        "WeldConstraint" to "Rigid constraint between parts",
+      )
     }
 
   Column(modifier = Modifier.fillMaxSize().background(StudioSurface)) {
-    PanelSearchInput(
-      value = query,
-      onValueChange = { query = it },
-      placeholder = "Search Creator Store & Parts...",
-      testTag = "toolbox_search",
-    )
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(8.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+    // 4 Toolbox Tabs: Creator Store, Inventory, Parts, Objects
+    Row(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .background(StudioBackground)
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 6.dp, vertical = 5.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      items(filteredImported, key = { "IMP_${it.id}" }) { model ->
+      ToolboxTab.entries.forEach { tab ->
+        val selected = tab == activeTab
         Surface(
-          onClick = { onInsertCustomModel(model) },
-          color = StudioSurfaceVariant,
-          shape = RoundedCornerShape(8.dp),
-          modifier = Modifier.fillMaxWidth().border(1.dp, StudioBluePrimary.copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
+          onClick = { onSelectTab(tab) },
+          color = if (selected) StudioBluePrimary else StudioSurfaceVariant,
+          shape = RoundedCornerShape(7.dp),
+          modifier =
+            Modifier
+              .border(0.5.dp, if (selected) StudioBlueBright else StudioPanelBorder, RoundedCornerShape(7.dp))
+              .testTag("toolbox_tab_${tab.name.lowercase()}"),
         ) {
-          Row(
-            modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+          Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) Color.White else StudioTextSecondary,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+          )
+        }
+      }
+    }
+
+    // Shared Search Input (submits Creator Store search on Enter/Search icon)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(end = 6.dp)) {
+      Box(modifier = Modifier.weight(1f)) {
+        PanelSearchInput(
+          value = searchQuery,
+          onValueChange = onSearchQueryChange,
+          placeholder =
+            when (activeTab) {
+              ToolboxTab.CreatorStore -> "Search keyword or rbxassetid://..."
+              ToolboxTab.Inventory -> "Filter imported models & plugins..."
+              ToolboxTab.Parts -> "Filter parts..."
+              ToolboxTab.Objects -> "Filter objects..."
+            },
+          testTag = "toolbox_search",
+          onSubmit = onSearchSubmit,
+        )
+      }
+      if (activeTab == ToolboxTab.CreatorStore) {
+        IconButton(onClick = onSearchSubmit, modifier = Modifier.size(28.dp).testTag("toolbox_search_submit")) {
+          Icon(Icons.Default.Search, contentDescription = "Search Creator Store", tint = StudioBlueBright, modifier = Modifier.size(16.dp))
+        }
+      }
+    }
+
+    when (activeTab) {
+      ToolboxTab.CreatorStore -> {
+        // Category Chips (Models, Plugins, Images, Audio, Meshes)
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          ToolboxCategory.entries.forEach { cat ->
+            val sel = cat == activeCategory
+            Surface(
+              onClick = { onSelectCategory(cat) },
+              color = if (sel) StudioBluePrimary.copy(alpha = 0.28f) else StudioSurfaceVariant,
+              shape = RoundedCornerShape(10.dp),
+              modifier =
+                Modifier
+                  .border(0.5.dp, if (sel) StudioBlueBright else StudioPanelBorder, RoundedCornerShape(10.dp))
+                  .testTag("toolbox_cat_${cat.name.lowercase()}"),
+            ) {
+              Text(
+                text = cat.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (sel) Color.White else StudioTextSecondary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
+          }
+        }
+        // Price Filter Chips
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          ToolboxPriceFilter.entries.forEach { pf ->
+            val sel = pf == activePriceFilter
+            Surface(
+              onClick = { onSelectPriceFilter(pf) },
+              color = if (sel) StudioPlayGreen.copy(alpha = 0.22f) else Color.Transparent,
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.border(0.5.dp, if (sel) StudioPlayGreen else StudioDivider, RoundedCornerShape(8.dp)),
+            ) {
+              Text(
+                text = pf.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (sel) StudioPlayGreen else StudioTextMuted,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+              )
+            }
+          }
+        }
+
+        if (isLoadingCatalog) {
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              CircularProgressIndicator(modifier = Modifier.size(24.dp), color = StudioBlueBright, strokeWidth = 2.5.dp)
+              Text("Searching Roblox Creator Store...", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+            }
+          }
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Icon(Icons.Default.Inventory2, contentDescription = null, tint = StudioPlayGreen, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Column {
-              Text(model.name, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
-              Text("Imported ${model.className} • Tap to insert", style = MaterialTheme.typography.labelSmall, color = StudioBlueBright)
+            if (!catalogStatusMessage.isNullOrBlank()) {
+              item {
+                Surface(
+                  color = if (catalogIsError) StudioStopRed.copy(alpha = 0.12f) else StudioSurfaceVariant,
+                  shape = RoundedCornerShape(8.dp),
+                  modifier = Modifier.fillMaxWidth().border(0.5.dp, if (catalogIsError) StudioStopRed else StudioPanelBorder, RoundedCornerShape(8.dp)),
+                ) {
+                  Text(
+                    text = catalogStatusMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (catalogIsError) Color(0xFFFCA5A5) else StudioTextSecondary,
+                    modifier = Modifier.padding(10.dp),
+                  )
+                }
+              }
+            }
+            items(catalogItems, key = { "CS_${it.assetId}" }) { item ->
+              Surface(
+                onClick = { onSelectCatalogItem(item) },
+                color = StudioSurfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
+              ) {
+                Row(
+                  modifier = Modifier.padding(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  if (!item.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                      model = item.thumbnailUrl,
+                      contentDescription = item.name,
+                      contentScale = ContentScale.Crop,
+                      modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(StudioBackground),
+                    )
+                  } else {
+                    val icon =
+                      when (item.category) {
+                        ToolboxCategory.Plugins -> Icons.Default.Extension
+                        ToolboxCategory.Images -> Icons.Default.Image
+                        ToolboxCategory.Audio -> Icons.Default.AudioFile
+                        else -> Icons.Default.ViewInAr
+                      }
+                    Box(
+                      modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(StudioBackground),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(icon, contentDescription = null, tint = StudioBlueBright, modifier = Modifier.size(22.dp))
+                    }
+                  }
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(item.name, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                      text = "by ${item.creatorName} • ${if (item.isFree) "Free" else "R$ ${item.priceRobux}"}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = if (item.isFree) StudioPlayGreen else StudioWarnAmber,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = if (item.category == ToolboxCategory.Plugins) "Tap to Install Plugin" else "Tap to Insert (ID ${item.assetId})",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = StudioTextMuted,
+                    )
+                  }
+                }
+              }
             }
           }
         }
       }
-      items(filtered) { (label, cls, shape) ->
-        Surface(
-          onClick = { onInsertPart(cls, shape) },
-          color = StudioSurfaceVariant,
-          shape = RoundedCornerShape(8.dp),
-          modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
-        ) {
-          Row(
-            modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            val (icon, tint) = classIconAndTint(cls)
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Column {
-              Text(label, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
-              Text("Tap to insert into Workspace", style = MaterialTheme.typography.labelSmall, color = StudioTextMuted)
+
+      ToolboxTab.Inventory -> {
+        val q = searchQuery
+        val filteredImported = remember(q, importedModels) {
+          if (q.isBlank()) importedModels else importedModels.filter { it.name.contains(q, true) }
+        }
+        val filteredPlugins = remember(q, installedPlugins) {
+          if (q.isBlank()) installedPlugins else installedPlugins.filter { it.name.contains(q, true) }
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (filteredImported.isEmpty() && filteredPlugins.isEmpty()) {
+            item {
+              Text(
+                text = "No imported .rbxm models or installed plugins yet. Use File -> Import Model or Creator Store -> Plugins.",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioTextMuted,
+                modifier = Modifier.padding(8.dp),
+              )
+            }
+          }
+          items(filteredImported, key = { "IMP_${it.id}" }) { model ->
+            Surface(
+              onClick = { onInsertCustomModel(model) },
+              color = StudioSurfaceVariant,
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.fillMaxWidth().border(1.dp, StudioBluePrimary.copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
+            ) {
+              Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Inventory2, contentDescription = null, tint = StudioPlayGreen, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                  Text(model.name, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                  Text("Imported ${model.className} • Tap to insert", style = MaterialTheme.typography.labelSmall, color = StudioBlueBright)
+                }
+              }
+            }
+          }
+          items(filteredPlugins, key = { "PLG_${it.id}" }) { plg ->
+            Surface(
+              onClick = { onRunPlugin(plg) },
+              color = StudioSurfaceVariant,
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
+            ) {
+              Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Extension, contentDescription = null, tint = StudioBlueBright, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                  Text(plg.name, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                  Text("${plg.sourceLabel} • Tap to run", style = MaterialTheme.typography.labelSmall, color = StudioTextMuted)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      ToolboxTab.Parts -> {
+        val filtered = remember(searchQuery, partCatalog) {
+          if (searchQuery.isBlank()) partCatalog else partCatalog.filter { it.first.contains(searchQuery, true) }
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(filtered) { (label, cls, shape) ->
+            Surface(
+              onClick = { onInsertPart(cls, shape) },
+              color = StudioSurfaceVariant,
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
+            ) {
+              Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val (icon, tint) = classIconAndTint(cls)
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                  Text(label, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                  Text("Tap to insert into Workspace", style = MaterialTheme.typography.labelSmall, color = StudioTextMuted)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      ToolboxTab.Objects -> {
+        val filtered = remember(searchQuery, objectCatalog) {
+          if (searchQuery.isBlank()) objectCatalog else objectCatalog.filter { it.first.contains(searchQuery, true) || it.second.contains(searchQuery, true) }
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(filtered) { (cls, summary) ->
+            Surface(
+              onClick = { onInsertPart(cls, null) },
+              color = StudioSurfaceVariant,
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.fillMaxWidth().border(0.5.dp, StudioPanelBorder, RoundedCornerShape(8.dp)),
+            ) {
+              Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val (icon, tint) = classIconAndTint(cls)
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                  Text(cls, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                  Text(summary, style = MaterialTheme.typography.labelSmall, color = StudioTextMuted)
+                }
+              }
             }
           }
         }
@@ -653,6 +1068,7 @@ private fun PanelSearchInput(
   onValueChange: (String) -> Unit,
   placeholder: String,
   testTag: String,
+  onSubmit: (() -> Unit)? = null,
 ) {
   Row(
     modifier =
@@ -671,6 +1087,8 @@ private fun PanelSearchInput(
       value = value,
       onValueChange = onValueChange,
       singleLine = true,
+      keyboardOptions = KeyboardOptions(imeAction = if (onSubmit != null) ImeAction.Search else ImeAction.Done),
+      keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke() }, onDone = { onSubmit?.invoke() }),
       textStyle = TextStyle(color = StudioTextPrimary, fontSize = 12.sp),
       cursorBrush = SolidColor(StudioBluePrimary),
       modifier = Modifier.fillMaxWidth().testTag(testTag),

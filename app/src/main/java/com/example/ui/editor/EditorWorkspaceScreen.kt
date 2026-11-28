@@ -120,6 +120,8 @@ fun EditorWorkspaceScreen(
       onOpenPluginManager = { viewModel.setPluginManagerDialogVisible(true) },
       onReloadPlugins = viewModel::reloadPlugins,
       onRunPlugin = viewModel::runInstalledPlugin,
+      onOpenPluginsStore = viewModel::openToolboxToPlugins,
+      onClickPluginToolbarButton = viewModel::clickPluginToolbarButton,
       onOpenPlaytestAvatar = { viewModel.setPlaytestAvatarDialogVisible(true) },
       onOpenGameSettings = { viewModel.setGameSettingsModalVisible(true) },
       onOpenSettingsModal = { viewModel.setSettingsModalVisible(true) },
@@ -305,6 +307,18 @@ fun EditorWorkspaceScreen(
       )
     }
   }
+
+  state.editingScriptId?.let { scriptId ->
+    val scriptInst = DataModelTreeOps.findById(state.document.rootServices, scriptId)
+    if (scriptInst != null) {
+      ScriptEditorModal(
+        scriptInstance = scriptInst,
+        onSaveSource = { src -> viewModel.saveScriptSource(scriptId, src) },
+        onRunScript = { src -> viewModel.runScriptInstance(scriptId, src) },
+        onDismiss = viewModel::closeScriptEditor,
+      )
+    }
+  }
 }
 
 @Composable
@@ -481,6 +495,23 @@ private fun DockWorkspaceArea(
           modifier = Modifier.fillMaxSize(),
         )
       }
+    }
+
+    // Plugin DockWidgetPluginGui Windows Layer
+    if (!state.isViewportFullscreen) {
+      val enabledPluginIds = state.installedPlugins.filter { it.enabled }.map { it.id }.toSet()
+      state.pluginDockWidgets
+        .filter { it.enabled && it.pluginId in enabledPluginIds }
+        .forEach { widget ->
+          PluginDockWidgetWindow(
+            widget = widget,
+            onMove = { dx, dy -> viewModel.movePluginWidget(widget.widgetId, dx, dy) },
+            onResize = { dw, dh -> viewModel.resizePluginWidget(widget.widgetId, dw, dh) },
+            onClose = { viewModel.setPluginWidgetEnabled(widget.widgetId, false) },
+            onButtonClick = { btn -> viewModel.invokePluginWidgetButton(btn.id) },
+            onTextChange = { node, txt -> viewModel.updatePluginWidgetText(node.id, txt) },
+          )
+        }
     }
 
     // Blue Dock Drop-Zone Overlay + Live Drag Preview Pill
@@ -819,6 +850,7 @@ private fun DockablePanelCard(
                     viewModel.openSaveFormatDialog(isSelection = true)
                   }
                 },
+                onEditScript = viewModel::openScriptEditor,
               )
 
             StudioPanelId.Properties -> {
@@ -841,22 +873,42 @@ private fun DockablePanelCard(
                 onUpdateSelected = viewModel::updateSelectedInstance,
                 onOpenColorPicker = viewModel::openColorPicker,
                 onOpenSurfacePicker = viewModel::openSurfacePicker,
+                onOpenScriptEditor = viewModel::openScriptEditor,
               )
             }
 
             StudioPanelId.Output ->
               OutputPanelContent(
                 logs = state.outputLogs,
+                filter = state.outputFilter,
+                commandHistory = state.commandHistory,
                 focusCommandBarTick = state.commandBarFocusTick,
+                onSelectFilter = viewModel::selectOutputFilter,
                 onClear = viewModel::clearOutput,
                 onRunCommand = viewModel::runLuaCommand,
               )
 
             StudioPanelId.Toolbox ->
               ToolboxPanelContent(
+                activeTab = state.toolboxTab,
+                activeCategory = state.toolboxCategory,
+                activePriceFilter = state.toolboxPriceFilter,
+                searchQuery = state.toolboxSearchQuery,
+                catalogItems = state.toolboxCatalogItems,
+                isLoadingCatalog = state.isLoadingToolboxCatalog,
+                catalogStatusMessage = state.toolboxStatusMessage,
+                catalogIsError = state.toolboxStatusIsError,
                 importedModels = state.toolboxUserModels,
+                installedPlugins = state.installedPlugins,
+                onSelectTab = viewModel::selectToolboxTab,
+                onSelectCategory = viewModel::selectToolboxCategory,
+                onSelectPriceFilter = viewModel::selectToolboxPriceFilter,
+                onSearchQueryChange = viewModel::updateToolboxSearchQuery,
+                onSearchSubmit = viewModel::searchCreatorStore,
+                onSelectCatalogItem = viewModel::selectToolboxCatalogItem,
                 onInsertPart = { cls, shape -> viewModel.insertObject(cls, "SVC_Workspace", shape) },
                 onInsertCustomModel = viewModel::insertToolboxModel,
+                onRunPlugin = viewModel::runInstalledPlugin,
               )
           }
         }

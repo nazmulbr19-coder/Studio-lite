@@ -150,6 +150,8 @@ fun StudioRibbonBar(
   onOpenPluginManager: () -> Unit,
   onReloadPlugins: () -> Unit,
   onRunPlugin: (InstalledPlugin) -> Unit,
+  onOpenPluginsStore: () -> Unit = {},
+  onClickPluginToolbarButton: (String, String) -> Unit = { _, _ -> },
   onOpenPlaytestAvatar: () -> Unit,
   onOpenGameSettings: () -> Unit,
   onOpenSettingsModal: () -> Unit,
@@ -599,9 +601,17 @@ fun StudioRibbonBar(
               "Store",
               Icons.Default.Widgets,
               state.panelStates[StudioPanelId.Toolbox]?.zone != DockZone.Hidden,
-            ) { onTogglePanel(StudioPanelId.Toolbox) }
+            ) { onOpenPluginsStore() }
             RibbonToolButton("Reload", Icons.Default.Refresh) { onReloadPlugins() }
-            state.installedPlugins.filter { it.enabled }.forEach { plugin ->
+            val activeIds = state.installedPlugins.filter { it.enabled }.map { it.id }.toSet()
+            val toolbarBtns = state.pluginToolbarButtons.filter { it.pluginId in activeIds }
+            val pluginsWithBtns = toolbarBtns.map { it.pluginId }.toSet()
+            toolbarBtns.forEach { btn ->
+              RibbonToolButton(btn.text, Icons.Default.Extension, btn.active) {
+                onClickPluginToolbarButton(btn.pluginId, btn.buttonId)
+              }
+            }
+            state.installedPlugins.filter { it.enabled && it.id !in pluginsWithBtns }.forEach { plugin ->
               RibbonToolButton(plugin.ribbonLabel, Icons.Default.Extension, plugin.actionCount > 0) {
                 onRunPlugin(plugin)
               }

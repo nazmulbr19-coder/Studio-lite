@@ -21,8 +21,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -75,6 +78,7 @@ fun PropertiesPanelContent(
   onUpdateSelected: ((RobloxInstance) -> RobloxInstance) -> Unit,
   onOpenColorPicker: (String) -> Unit,
   onOpenSurfacePicker: (String) -> Unit,
+  onOpenScriptEditor: (String) -> Unit = {},
 ) {
   val selected = selectedInstances.firstOrNull()
   if (selected == null) {
@@ -441,6 +445,16 @@ fun PropertiesPanelContent(
 
       if (isScriptClass && matches("Script", "Disabled", "RunContext", "Source")) {
         CollapsiblePropertySection("Behavior & Source") {
+          Button(
+            onClick = { onOpenScriptEditor(selected.id) },
+            colors = ButtonDefaults.buttonColors(containerColor = StudioBluePrimary),
+            shape = RoundedCornerShape(7.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("open_script_editor_btn"),
+          ) {
+            Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Open Luau Script Editor", fontSize = 12.sp)
+          }
           if (selected.className != "ModuleScript") {
             val disabled = selected.attributes["Disabled"]?.toBooleanStrictOrNull() ?: false
             PropCheckboxRow("Disabled", disabled) { c ->

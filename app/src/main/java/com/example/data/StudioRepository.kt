@@ -349,6 +349,15 @@ class StudioRepository(private val context: Context) {
         val bytes =
           context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: return@withContext Result.failure(IllegalStateException("Unable to read file stream."))
+        parseModelFromBytes(bytes, displayName)
+      } catch (e: Exception) {
+        Result.failure(e)
+      }
+    }
+
+  suspend fun parseModelFromBytes(bytes: ByteArray, displayName: String): Result<com.example.engine.RobloxInstance> =
+    withContext(Dispatchers.IO) {
+      try {
         val cleanName = displayName.substringBeforeLast(".").ifBlank { "ImportedModel" }
         if (displayName.endsWith(".lua", true) || displayName.endsWith(".luau", true)) {
           val scriptText = String(bytes, Charsets.UTF_8)
@@ -362,13 +371,17 @@ class StudioRepository(private val context: Context) {
         }
         when (val res = RbxFileCodec.loadPlace(bytes, displayName)) {
           is RbxFileCodec.LoadResult.Success -> {
+            val nonServices = res.rawRoots.filter { !it.isService && it.className != "Camera" && it.className != "Terrain" }
             val candidate =
-              res.rawRoots.firstOrNull { !it.isService && it.className != "Camera" && it.className != "Terrain" }
-                ?: com.example.engine.RobloxInstance(
+              if (nonServices.size == 1) {
+                nonServices.first()
+              } else {
+                com.example.engine.RobloxInstance(
                   className = "Model",
                   name = cleanName,
-                  children = res.rawRoots.filter { !it.isService && it.className != "Camera" && it.className != "Terrain" },
+                  children = nonServices,
                 )
+              }
             Result.success(candidate)
           }
           is RbxFileCodec.LoadResult.Error -> Result.failure(IllegalStateException(res.message))

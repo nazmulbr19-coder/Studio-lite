@@ -9,16 +9,23 @@ import com.example.data.DockLayoutMetrics
 import com.example.data.DockZone
 import com.example.data.InstalledPlugin
 import com.example.data.OutputLogEntry
+import com.example.data.OutputLogFilter
 import com.example.data.PanelDockState
 import com.example.data.PlaceVersionEntry
+import com.example.data.PluginDockWidgetUiState
 import com.example.data.RecentPlaceEntry
 import com.example.data.RobloxAccountApi
 import com.example.data.RobloxAccountProfile
 import com.example.data.RobloxOAuthManager
+import com.example.data.RobloxToolboxApi
 import com.example.data.StartPageTab
 import com.example.data.StudioPanelId
 import com.example.data.StudioRepository
 import com.example.data.StudioSettingsState
+import com.example.data.ToolboxCatalogItem
+import com.example.data.ToolboxCategory
+import com.example.data.ToolboxPriceFilter
+import com.example.data.ToolboxTab
 import com.example.engine.BrickColor
 import com.example.engine.Color3
 import com.example.engine.CsgGeometryOps
@@ -37,6 +44,10 @@ import com.example.engine.RobloxMaterial
 import com.example.engine.StudioRibbonTab
 import com.example.engine.SurfaceType
 import com.example.engine.Vector3
+import com.example.engine.luau.LuauEngineHost
+import com.example.engine.luau.PluginDockWidgetRuntime
+import com.example.engine.luau.PluginToolbarButtonRuntime
+import com.example.engine.luau.RobloxLuauEngine
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -92,16 +103,29 @@ data class StudioUiState(
   val isPlaytesting: Boolean = false,
   val camera: CameraState = CameraState(),
   val outputLogs: List<OutputLogEntry> = emptyList(),
+  val outputFilter: OutputLogFilter = OutputLogFilter.All,
+  val commandHistory: List<String> = emptyList(),
   val commandBarFocusTick: Int = 0,
+  val editingScriptId: String? = null,
   // Docking
   val panelStates: Map<StudioPanelId, PanelDockState> = defaultPanelLayout(),
   val dockMetrics: DockLayoutMetrics = DockLayoutMetrics(),
   val draggingPanel: StudioPanelId? = null,
   val hoveredDockZone: DockZone? = null,
-  // Plugins, Versions & Toolbox Imports
+  // Plugins, Versions & Toolbox / Creator Store
   val installedPlugins: List<InstalledPlugin> = emptyList(),
+  val pluginToolbarButtons: List<PluginToolbarButtonRuntime> = emptyList(),
+  val pluginDockWidgets: List<PluginDockWidgetUiState> = emptyList(),
   val placeVersions: List<PlaceVersionEntry> = emptyList(),
   val toolboxUserModels: List<RobloxInstance> = emptyList(),
+  val toolboxTab: ToolboxTab = ToolboxTab.CreatorStore,
+  val toolboxCategory: ToolboxCategory = ToolboxCategory.Models,
+  val toolboxPriceFilter: ToolboxPriceFilter = ToolboxPriceFilter.Any,
+  val toolboxSearchQuery: String = "",
+  val toolboxCatalogItems: List<ToolboxCatalogItem> = emptyList(),
+  val isLoadingToolboxCatalog: Boolean = false,
+  val toolboxStatusMessage: String? = null,
+  val toolboxStatusIsError: Boolean = false,
   // Modals
   val showAccountModal: Boolean = false,
   val showAddAccountDialog: Boolean = false,
@@ -148,6 +172,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   private val repository = StudioRepository(application)
   private val accountApi = RobloxAccountApi()
+  private val toolboxApi = RobloxToolboxApi()
   private val oauthManager = RobloxOAuthManager(accountApi)
   private var pendingPkceSession: RobloxOAuthManager.PendingPkceSession? = null
   private val _uiState = MutableStateFlow(StudioUiState())
@@ -158,8 +183,108 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   private var prePlaySnapshot: List<RobloxInstance>? = null
   private var prePlaySelectionId: String? = null
   private var preGizmoSnapshot: List<RobloxInstance>? = null
+  private var preLuauWaypointSnapshot: List<RobloxInstance>? = null
   private var nextLogId = 1L
   private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+  private val luauEngine: RobloxLuauEngine =
+    RobloxLuauEngine(
+      host =
+        object : LuauEngineHost {
+          override fun getServices(): List<RobloxInstance> = _uiState.value.document.rootServices
+
+          override fun commitServices(newServices: List<RobloxInstance>) {
+            _uiState.update { state ->
+              state.copy(
+                document = state.document.copy(rootServices = newServices),
+                isDirty = if (state.isPlaytesting) state.isDirty else true,
+              )
+            }
+          }
+
+          override fun getSelectedIds(): Set<String> = _uiState.value.selectedInstanceIds
+
+          override fun setSelectedIds(ids: Set<String>) {
+            _uiState.update { state ->
+              state.copy(
+                selectedInstanceIds = ids,
+                selectedInstanceId = ids.firstOrNull(),
+              )
+            }
+          }
+
+          override fun isPlaytesting(): Boolean = _uiState.value.isPlaytesting
+
+          override fun onSetWaypoint(name: String) {
+            if (_uiState.value.isPlaytesting) return
+            val current = _uiState.value.document.rootServices
+            val before = preLuauWaypointSnapshot
+            if (before != null && before != current) {
+              undoStack.addLast(before)
+              if (undoStack.size > 40) undoStack.removeFirst()
+              redoStack.clear()
+              _uiState.update {
+                it.copy(
+                  isDirty = true,
+                  canUndo = undoStack.isNotEmpty(),
+                  canRedo = false,
+                )
+              }
+            }
+            preLuauWaypointSnapshot = current
+            logOutput("ChangeHistoryService: Waypoint \"$name\"", OutputLogLevel.Info)
+          }
+
+          override fun onLog(message: String, level: OutputLogLevel) {
+            logOutput(message, level)
+          }
+
+          override fun onClearOutput() {
+            clearOutput()
+          }
+
+          override fun onUpsertToolbarButton(button: PluginToolbarButtonRuntime) {
+            _uiState.update { state ->
+              val remaining =
+                state.pluginToolbarButtons.filterNot {
+                  it.pluginId == button.pluginId && it.buttonId == button.buttonId
+                }
+              state.copy(pluginToolbarButtons = remaining + button)
+            }
+          }
+
+          override fun onUpsertDockWidget(widget: PluginDockWidgetRuntime) {
+            _uiState.update { state ->
+              val existing = state.pluginDockWidgets.firstOrNull { it.widgetId == widget.widgetId }
+              val nextUi =
+                if (existing != null) {
+                  existing.copy(
+                    title = widget.title,
+                    enabled = widget.enabled,
+                    rootInstance = widget.rootInstance,
+                  )
+                } else {
+                  val idx = state.pluginDockWidgets.size
+                  PluginDockWidgetUiState(
+                    widgetId = widget.widgetId,
+                    pluginId = widget.pluginId,
+                    pluginName = widget.pluginName,
+                    title = widget.title,
+                    enabled = widget.enabled,
+                    rootInstance = widget.rootInstance,
+                    floatX = 56f + (idx * 24f),
+                    floatY = 72f + (idx * 24f),
+                    floatWidthDp = widget.floatWidthDp,
+                    floatHeightDp = widget.floatHeightDp,
+                  )
+                }
+              val remaining = state.pluginDockWidgets.filterNot { it.widgetId == widget.widgetId }
+              state.copy(pluginDockWidgets = remaining + nextUi)
+            }
+          }
+        },
+      coroutineScope = viewModelScope,
+    )
 
   init {
     logOutput("Mobile Studio v2.5 initialized — Roblox DataModel ready.", OutputLogLevel.Info)
@@ -909,10 +1034,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   // Docking System
   fun togglePanel(panelId: StudioPanelId) {
+    var openedToolboxCreatorStore = false
     _uiState.update { state ->
       val current = state.panelStates[panelId] ?: return@update state
       val nextZone =
         if (current.zone == DockZone.Hidden) {
+          if (panelId == StudioPanelId.Toolbox &&
+            state.toolboxTab == ToolboxTab.CreatorStore &&
+            state.toolboxCatalogItems.isEmpty() &&
+            !state.isLoadingToolboxCatalog
+          ) {
+            openedToolboxCreatorStore = true
+          }
           current.lastDockedZone.takeIf { it != DockZone.Hidden && it != DockZone.Floating }
             ?: when (panelId) {
               StudioPanelId.Explorer -> DockZone.Right
@@ -927,6 +1060,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         panelStates = state.panelStates + (panelId to current.copy(zone = nextZone))
       )
     }
+    if (openedToolboxCreatorStore) searchCreatorStore()
   }
 
   fun togglePanelFloatDock(panelId: StudioPanelId) {
@@ -1102,7 +1236,40 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
       "RunService: Playtest started (${if (atCamera) "Play Here" else "Play"}) • Avatar: ${state.document.avatarType.displayName} (@$playerName)",
       OutputLogLevel.Print,
     )
+    runPlaytestScripts()
     showToast("Playtest started (${state.document.avatarType.displayName})")
+  }
+
+  private fun runPlaytestScripts() {
+    val root = _uiState.value.document.rootServices
+    val scripts = mutableListOf<RobloxInstance>()
+    fun collectScripts(nodes: List<RobloxInstance>) {
+      for (node in nodes) {
+        val disabled = node.attributes["Disabled"]?.toBooleanStrictOrNull() ?: false
+        if ((node.className == "Script" || node.className == "LocalScript") && !disabled) {
+          val src = node.attributes["Source"].orEmpty()
+          if (src.isNotBlank()) scripts.add(node)
+        }
+        collectScripts(node.children)
+      }
+    }
+    val runnableServiceNames =
+      setOf(
+        "Workspace",
+        "ReplicatedFirst",
+        "ServerScriptService",
+        "StarterGui",
+        "StarterPack",
+        "StarterPlayer",
+      )
+    root.filter { it.name in runnableServiceNames }.forEach { svc -> collectScripts(svc.children) }
+    for (scr in scripts) {
+      luauEngine.executeScript(
+        source = scr.attributes["Source"].orEmpty(),
+        scriptInstanceId = scr.id,
+        chunkName = scr.name,
+      )
+    }
   }
 
   fun stopPlaytest() {
@@ -2135,7 +2302,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  // Output & Command Bar
+  // Output, Luau Script Editor & Command Bar
   fun logOutput(message: String, level: OutputLogLevel = OutputLogLevel.Info) {
     val entry =
       OutputLogEntry(
@@ -2149,33 +2316,85 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun selectOutputFilter(filter: OutputLogFilter) =
+    _uiState.update { it.copy(outputFilter = filter) }
+
   fun clearOutput() = _uiState.update { it.copy(outputLogs = emptyList()) }
+
+  fun openScriptEditor(scriptId: String) =
+    _uiState.update { it.copy(editingScriptId = scriptId) }
+
+  fun closeScriptEditor() =
+    _uiState.update { it.copy(editingScriptId = null) }
+
+  fun saveScriptSource(scriptId: String, source: String) {
+    val updated =
+      DataModelTreeOps.updateNode(_uiState.value.document.rootServices, scriptId) { node ->
+        node.copy(attributes = node.attributes + ("Source" to source))
+      }
+    commitTreeChange(updated, "Saved Luau Source on ${DataModelTreeOps.findById(updated, scriptId)?.name ?: "Script"}")
+    showToast("Saved script source")
+  }
+
+  fun runScriptInstance(scriptId: String, sourceOverride: String? = null) {
+    val root = _uiState.value.document.rootServices
+    val target = DataModelTreeOps.findById(root, scriptId) ?: return
+    val src = sourceOverride ?: target.attributes["Source"].orEmpty()
+    if (sourceOverride != null && sourceOverride != target.attributes["Source"]) {
+      val updated =
+        DataModelTreeOps.updateNode(root, scriptId) { node ->
+          node.copy(attributes = node.attributes + ("Source" to sourceOverride))
+        }
+      commitTreeChange(updated)
+    }
+    preLuauWaypointSnapshot = _uiState.value.document.rootServices
+    luauEngine.executeScript(
+      source = src,
+      scriptInstanceId = scriptId,
+      chunkName = target.name,
+    )
+    finalizeLuauUndoIfNeeded("Executed ${target.name}")
+  }
+
+  private fun finalizeLuauUndoIfNeeded(waypointLabel: String) {
+    val before = preLuauWaypointSnapshot
+    preLuauWaypointSnapshot = null
+    if (before == null || _uiState.value.isPlaytesting) return
+    val current = _uiState.value.document.rootServices
+    if (before != current) {
+      undoStack.addLast(before)
+      if (undoStack.size > 40) undoStack.removeFirst()
+      redoStack.clear()
+      _uiState.update {
+        it.copy(
+          isDirty = true,
+          canUndo = undoStack.isNotEmpty(),
+          canRedo = false,
+        )
+      }
+    }
+  }
 
   fun runLuaCommand(rawCommand: String) {
     val cmd = rawCommand.trim()
     if (cmd.isEmpty()) return
     logOutput("> $cmd", OutputLogLevel.Info)
-    when {
-      cmd == "clear" -> clearOutput()
-      cmd.startsWith("print(") && cmd.endsWith(")") -> {
-        val inner = cmd.removePrefix("print(").removeSuffix(")").trim().trim('"', '\'')
-        logOutput(inner, OutputLogLevel.Print)
-      }
-      cmd.contains("Selection:Get()") -> {
-        val root = _uiState.value.document.rootServices
-        val names = _uiState.value.selectedInstanceIds.mapNotNull { DataModelTreeOps.findById(root, it)?.name }
-        logOutput("Selection:Get() -> { ${names.joinToString(", ")} }", OutputLogLevel.Print)
-      }
-      cmd.contains("Instance.new(\"Part\")") -> {
-        insertObject("Part", "SVC_Workspace")
-      }
-      cmd.contains("Instance.new(\"SpawnLocation\")") -> {
-        insertObject("SpawnLocation", "SVC_Workspace")
-      }
-      else -> {
-        logOutput("Executed command in Studio command bar.", OutputLogLevel.Print)
+    _uiState.update { state ->
+      val nextHistory = (state.commandHistory.filterNot { it == cmd } + cmd).takeLast(30)
+      state.copy(commandHistory = nextHistory)
+    }
+    if (cmd == "clear") {
+      clearOutput()
+      return
+    }
+    preLuauWaypointSnapshot = _uiState.value.document.rootServices
+    val result = luauEngine.executeCommand(cmd)
+    result.onSuccess { ret ->
+      if (ret.isNotEmpty()) {
+        logOutput("-> $ret", OutputLogLevel.Print)
       }
     }
+    finalizeLuauUndoIfNeeded("Command Bar")
   }
 
   fun focusCommandBar() {
@@ -2409,23 +2628,259 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     showToast("Restored Version ${entry.versionNumber}")
   }
 
-  fun installPluginFromRoblox(idOrUrl: String) {
-    val clean = idOrUrl.trim()
-    val numericId = Regex("(\\d{4,})").find(clean)?.groupValues?.getOrNull(1)
-    if (numericId == null && clean.isEmpty()) {
-      showToast("Enter a Roblox Plugin ID or Creator Store URL")
-      return
-    }
-    val id = numericId ?: clean.hashCode().toString()
-    val name = if (numericId != null) "Plugin_$numericId" else clean.take(18)
-    val plugin =
-      InstalledPlugin(
-        id = "PLG_$id",
-        name = name,
-        sourceLabel = if (numericId != null) "rbxassetid://$numericId" else clean,
-        enabled = true,
-        ribbonLabel = name.take(12),
+  // Toolbox / Creator Store
+  fun openToolboxToPlugins() {
+    _uiState.update { state ->
+      val tb = state.panelStates[StudioPanelId.Toolbox]
+      val targetZone =
+        if (tb != null && tb.zone == DockZone.Hidden) {
+          tb.lastDockedZone.takeIf { it != DockZone.Hidden && it != DockZone.Floating } ?: DockZone.Left
+        } else {
+          tb?.zone ?: DockZone.Left
+        }
+      val nextPanels =
+        if (tb != null) state.panelStates + (StudioPanelId.Toolbox to tb.copy(zone = targetZone))
+        else state.panelStates
+      state.copy(
+        panelStates = nextPanels,
+        toolboxTab = ToolboxTab.CreatorStore,
+        toolboxCategory = ToolboxCategory.Plugins,
       )
+    }
+    searchCreatorStore()
+  }
+
+  fun selectToolboxTab(tab: ToolboxTab) {
+    _uiState.update { it.copy(toolboxTab = tab) }
+    if (tab == ToolboxTab.CreatorStore && _uiState.value.toolboxCatalogItems.isEmpty()) {
+      searchCreatorStore()
+    }
+  }
+
+  fun selectToolboxCategory(category: ToolboxCategory) {
+    _uiState.update { it.copy(toolboxCategory = category) }
+    if (_uiState.value.toolboxTab == ToolboxTab.CreatorStore) {
+      searchCreatorStore()
+    }
+  }
+
+  fun selectToolboxPriceFilter(filter: ToolboxPriceFilter) {
+    _uiState.update { it.copy(toolboxPriceFilter = filter) }
+    if (_uiState.value.toolboxTab == ToolboxTab.CreatorStore) {
+      searchCreatorStore()
+    }
+  }
+
+  fun updateToolboxSearchQuery(query: String) {
+    _uiState.update { it.copy(toolboxSearchQuery = query) }
+  }
+
+  fun searchCreatorStore() {
+    val state = _uiState.value
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isLoadingToolboxCatalog = true,
+          toolboxStatusMessage = null,
+          toolboxStatusIsError = false,
+        )
+      }
+      val res =
+        toolboxApi.searchMarketplace(
+          query = state.toolboxSearchQuery,
+          category = state.toolboxCategory,
+          priceFilter = state.toolboxPriceFilter,
+          accessToken = state.activeAccount?.accessToken,
+          openCloudApiKey = state.settings.openCloudApiKey.ifBlank { null },
+        )
+      _uiState.update {
+        it.copy(
+          toolboxCatalogItems = res.items,
+          isLoadingToolboxCatalog = false,
+          toolboxStatusMessage = res.statusMessage,
+          toolboxStatusIsError = res.isError,
+        )
+      }
+    }
+  }
+
+  fun selectToolboxCatalogItem(item: ToolboxCatalogItem) {
+    val state = _uiState.value
+    val account = state.activeAccount
+    val apiKey = state.settings.openCloudApiKey.ifBlank { null }
+
+    when (item.category) {
+      ToolboxCategory.Images -> {
+        val texUrl = "rbxassetid://${item.assetId}"
+        val root = state.document.rootServices
+        val sel = DataModelTreeOps.findById(root, state.selectedInstanceId)
+        val decal =
+          RobloxInstance(
+            className = "Decal",
+            name = item.name,
+            attributes = mapOf("Face" to "Top", "Texture" to texUrl),
+          )
+        if (sel != null && sel.isBasePart) {
+          val updated = DataModelTreeOps.addChild(root, sel.id, decal)
+          commitTreeChange(updated, "Applied Decal ${item.name} ($texUrl) to ${sel.name}")
+          _uiState.update {
+            it.copy(
+              selectedInstanceId = decal.id,
+              selectedInstanceIds = setOf(decal.id),
+              expandedNodeIds = it.expandedNodeIds + sel.id,
+            )
+          }
+        } else {
+          val target = state.camera.target
+          val part =
+            PlaceTemplates.createDefaultInstance("Part").copy(
+              name = item.name,
+              position = Vector3(target.x, 0.5f, target.z),
+              children = listOf(decal),
+            )
+          val updated = DataModelTreeOps.addChild(root, "SVC_Workspace", part)
+          commitTreeChange(updated, "Inserted Image Decal \"${item.name}\" ($texUrl)")
+          _uiState.update {
+            it.copy(
+              selectedInstanceId = part.id,
+              selectedInstanceIds = setOf(part.id),
+              expandedNodeIds = it.expandedNodeIds + "SVC_Workspace" + part.id,
+            )
+          }
+        }
+        showToast("Inserted ${item.name}")
+        return
+      }
+
+      ToolboxCategory.Audio -> {
+        val sndUrl = "rbxassetid://${item.assetId}"
+        val root = state.document.rootServices
+        val sel = DataModelTreeOps.findById(root, state.selectedInstanceId)
+        val parentId = if (sel != null && !sel.isService) sel.id else "SVC_SoundService"
+        val sound =
+          PlaceTemplates.createDefaultInstance("Sound").copy(
+            name = item.name,
+            attributes = mapOf("SoundId" to sndUrl, "Volume" to "0.5", "Looped" to "false"),
+          )
+        val updated = DataModelTreeOps.addChild(root, parentId, sound)
+        commitTreeChange(updated, "Inserted Audio \"${item.name}\" ($sndUrl)")
+        _uiState.update {
+          it.copy(
+            selectedInstanceId = sound.id,
+            selectedInstanceIds = setOf(sound.id),
+            expandedNodeIds = it.expandedNodeIds + parentId,
+          )
+        }
+        showToast("Inserted Audio: ${item.name}")
+        return
+      }
+
+      ToolboxCategory.Plugins -> {
+        viewModelScope.launch {
+          _uiState.update { it.copy(loadingMessage = "Downloading plugin ${item.name}...") }
+          val dlRes = toolboxApi.downloadAssetBytes(item.assetId, account?.accessToken, apiKey)
+          dlRes
+            .onSuccess { bytes ->
+              val parsedRes = repository.parseModelFromBytes(bytes, "${item.name}.rbxm")
+              _uiState.update { it.copy(loadingMessage = null) }
+              parsedRes
+                .onSuccess { parsedRoot ->
+                  val src = parsedRoot.attributes["Source"].orEmpty()
+                  val plugin =
+                    InstalledPlugin(
+                      id = "PLG_${item.assetId}",
+                      name = item.name,
+                      sourceLabel = "rbxassetid://${item.assetId}",
+                      enabled = true,
+                      ribbonLabel = item.name.take(12),
+                      assetId = item.assetId,
+                      sourceCode = src,
+                      rootInstances = listOf(parsedRoot),
+                    )
+                  installAndMountPlugin(plugin)
+                  showToast("Installed plugin: ${plugin.name}")
+                }
+                .onFailure { err ->
+                  logOutput("Failed to parse plugin ${item.name}: ${err.message}", OutputLogLevel.Error)
+                  showToast(err.message ?: "Unable to parse plugin package")
+                }
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(loadingMessage = null) }
+              logOutput("Plugin download failed (${item.name}): ${err.message}", OutputLogLevel.Warning)
+              showToast(err.message ?: "Unable to download plugin")
+            }
+        }
+        return
+      }
+
+      ToolboxCategory.Models, ToolboxCategory.Meshes -> {
+        viewModelScope.launch {
+          _uiState.update { it.copy(loadingMessage = "Downloading ${item.name}...") }
+          val dlRes = toolboxApi.downloadAssetBytes(item.assetId, account?.accessToken, apiKey)
+          dlRes
+            .onSuccess { bytes ->
+              val parsedRes = repository.parseModelFromBytes(bytes, "${item.name}.rbxm")
+              _uiState.update { it.copy(loadingMessage = null) }
+              parsedRes
+                .onSuccess { parsed ->
+                  val target = _uiState.value.camera.target
+                  val positioned =
+                    if (parsed.isBasePart) {
+                      parsed.copy(position = Vector3(target.x, parsed.size.y * 0.5f, target.z))
+                    } else {
+                      parsed
+                    }
+                  val updated =
+                    DataModelTreeOps.addChild(_uiState.value.document.rootServices, "SVC_Workspace", positioned)
+                  commitTreeChange(updated, "Inserted Creator Store asset \"${positioned.name}\" (rbxassetid://${item.assetId})")
+                  _uiState.update {
+                    it.copy(
+                      selectedInstanceId = positioned.id,
+                      selectedInstanceIds = setOf(positioned.id),
+                      expandedNodeIds = it.expandedNodeIds + "SVC_Workspace" + positioned.id,
+                    )
+                  }
+                  showToast("Inserted ${positioned.name}")
+                }
+                .onFailure { err ->
+                  if (item.category == ToolboxCategory.Meshes) {
+                    val target = _uiState.value.camera.target
+                    val meshPart =
+                      PlaceTemplates.createDefaultInstance("MeshPart").copy(
+                        name = item.name,
+                        position = Vector3(target.x, 2f, target.z),
+                        attributes = mapOf("MeshId" to "rbxassetid://${item.assetId}"),
+                      )
+                    val updated =
+                      DataModelTreeOps.addChild(_uiState.value.document.rootServices, "SVC_Workspace", meshPart)
+                    commitTreeChange(updated, "Inserted MeshPart \"${item.name}\" (rbxassetid://${item.assetId})")
+                    _uiState.update {
+                      it.copy(
+                        selectedInstanceId = meshPart.id,
+                        selectedInstanceIds = setOf(meshPart.id),
+                        expandedNodeIds = it.expandedNodeIds + "SVC_Workspace",
+                      )
+                    }
+                    showToast("Inserted MeshPart ${item.name}")
+                  } else {
+                    logOutput("Failed to parse ${item.name}: ${err.message}", OutputLogLevel.Warning)
+                    showToast(err.message ?: "Unable to parse Creator Store asset")
+                  }
+                }
+            }
+            .onFailure { err ->
+              _uiState.update { it.copy(loadingMessage = null) }
+              logOutput("AssetDelivery failed (${item.name}): ${err.message}", OutputLogLevel.Warning)
+              showToast(err.message ?: "Unable to download asset")
+            }
+        }
+      }
+    }
+  }
+
+  // Plugins & DockWidgetPluginGui Execution
+  private fun installAndMountPlugin(plugin: InstalledPlugin) {
     _uiState.update { state ->
       val deduped = state.installedPlugins.filterNot { it.id == plugin.id }
       state.copy(
@@ -2433,8 +2888,66 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showInstallPluginRobloxDialog = false,
       )
     }
+    if (plugin.enabled) {
+      luauEngine.mountPluginInstanceTree(
+        pluginId = plugin.id,
+        pluginName = plugin.name,
+        roots = plugin.rootInstances,
+        fallbackSource = plugin.sourceCode.ifBlank { null },
+      )
+    }
     logOutput("Installed plugin \"${plugin.name}\" (${plugin.sourceLabel})", OutputLogLevel.Info)
-    showToast("Installed plugin: ${plugin.name}")
+  }
+
+  fun installPluginFromRoblox(idOrUrl: String) {
+    val clean = idOrUrl.trim()
+    val numericId = RobloxToolboxApi.extractAssetId(clean)
+    if (numericId == null) {
+      showToast("Enter a numeric Roblox Plugin ID or Creator Store URL")
+      return
+    }
+    val state = _uiState.value
+    viewModelScope.launch {
+      _uiState.update { it.copy(loadingMessage = "Fetching plugin $numericId...") }
+      val info = toolboxApi.fetchSingleAssetById(numericId).getOrNull()
+      val pluginName = info?.name ?: "Plugin_$numericId"
+      val dlRes =
+        toolboxApi.downloadAssetBytes(
+          assetId = numericId,
+          accessToken = state.activeAccount?.accessToken,
+          openCloudKey = state.settings.openCloudApiKey.ifBlank { null },
+        )
+      dlRes
+        .onSuccess { bytes ->
+          val parsed = repository.parseModelFromBytes(bytes, "$pluginName.rbxm")
+          _uiState.update { it.copy(loadingMessage = null) }
+          parsed
+            .onSuccess { inst ->
+              val plugin =
+                InstalledPlugin(
+                  id = "PLG_$numericId",
+                  name = pluginName,
+                  sourceLabel = "rbxassetid://$numericId",
+                  enabled = true,
+                  ribbonLabel = pluginName.take(12),
+                  assetId = numericId,
+                  sourceCode = inst.attributes["Source"].orEmpty(),
+                  rootInstances = listOf(inst),
+                )
+              installAndMountPlugin(plugin)
+              showToast("Installed plugin: $pluginName")
+            }
+            .onFailure { err ->
+              logOutput("Plugin $numericId parse failed: ${err.message}", OutputLogLevel.Warning)
+              showToast(err.message ?: "Unable to parse plugin $numericId")
+            }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(loadingMessage = null) }
+          logOutput("Plugin $numericId download failed: ${err.message}", OutputLogLevel.Warning)
+          showToast(err.message ?: "Unable to download plugin $numericId")
+        }
+    }
   }
 
   fun installPluginFromFile(uri: Uri, displayName: String) {
@@ -2448,11 +2961,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
               sourceLabel = displayName,
               enabled = true,
               ribbonLabel = inst.name.take(12),
+              sourceCode = inst.attributes["Source"].orEmpty(),
+              rootInstances = listOf(inst),
             )
-          _uiState.update { state ->
-            state.copy(installedPlugins = state.installedPlugins + plugin)
-          }
-          logOutput("Installed local plugin \"${plugin.name}\" from $displayName", OutputLogLevel.Info)
+          installAndMountPlugin(plugin)
           showToast("Installed plugin: ${plugin.name}")
         }
         .onFailure { err ->
@@ -2462,30 +2974,89 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun togglePluginEnabled(pluginId: String) {
+    var toggledTarget: InstalledPlugin? = null
     _uiState.update { state ->
-      state.copy(
-        installedPlugins =
-          state.installedPlugins.map { p ->
-            if (p.id == pluginId) p.copy(enabled = !p.enabled) else p
+      val updatedPlugins =
+        state.installedPlugins.map { p ->
+          if (p.id == pluginId) {
+            val next = p.copy(enabled = !p.enabled)
+            toggledTarget = next
+            next
+          } else {
+            p
           }
+        }
+      val nextButtons =
+        if (toggledTarget?.enabled == false) state.pluginToolbarButtons.filterNot { it.pluginId == pluginId }
+        else state.pluginToolbarButtons
+      val nextWidgets =
+        if (toggledTarget?.enabled == false) state.pluginDockWidgets.filterNot { it.pluginId == pluginId }
+        else state.pluginDockWidgets
+      state.copy(
+        installedPlugins = updatedPlugins,
+        pluginToolbarButtons = nextButtons,
+        pluginDockWidgets = nextWidgets,
       )
+    }
+    val plugin = toggledTarget ?: return
+    if (plugin.enabled) {
+      luauEngine.mountPluginInstanceTree(
+        pluginId = plugin.id,
+        pluginName = plugin.name,
+        roots = plugin.rootInstances,
+        fallbackSource = plugin.sourceCode.ifBlank { null },
+      )
+      logOutput("Enabled plugin \"${plugin.name}\"", OutputLogLevel.Info)
+    } else {
+      luauEngine.unmountPlugin(pluginId)
+      logOutput("Disabled plugin \"${plugin.name}\"", OutputLogLevel.Info)
     }
   }
 
   fun removePlugin(pluginId: String) {
+    luauEngine.unmountPlugin(pluginId)
     _uiState.update { state ->
-      state.copy(installedPlugins = state.installedPlugins.filterNot { it.id == pluginId })
+      state.copy(
+        installedPlugins = state.installedPlugins.filterNot { it.id == pluginId },
+        pluginToolbarButtons = state.pluginToolbarButtons.filterNot { it.pluginId == pluginId },
+        pluginDockWidgets = state.pluginDockWidgets.filterNot { it.pluginId == pluginId },
+      )
     }
     showToast("Plugin uninstalled")
   }
 
   fun reloadPlugins() {
-    val count = _uiState.value.installedPlugins.count { it.enabled }
-    logOutput("PluginService: Reloaded $count active plugin(s).", OutputLogLevel.Info)
-    showToast("Reloaded $count plugin(s)")
+    val active = _uiState.value.installedPlugins.filter { it.enabled }
+    _uiState.update { it.copy(pluginToolbarButtons = emptyList(), pluginDockWidgets = emptyList()) }
+    for (p in _uiState.value.installedPlugins) {
+      luauEngine.unmountPlugin(p.id)
+    }
+    for (p in active) {
+      luauEngine.mountPluginInstanceTree(
+        pluginId = p.id,
+        pluginName = p.name,
+        roots = p.rootInstances,
+        fallbackSource = p.sourceCode.ifBlank { null },
+      )
+    }
+    logOutput("PluginService: Reloaded ${active.size} active plugin(s).", OutputLogLevel.Info)
+    showToast("Reloaded ${active.size} plugin(s)")
   }
 
   fun runInstalledPlugin(plugin: InstalledPlugin) {
+    val firstBtn = _uiState.value.pluginToolbarButtons.firstOrNull { it.pluginId == plugin.id }
+    if (firstBtn != null) {
+      clickPluginToolbarButton(plugin.id, firstBtn.buttonId)
+      return
+    }
+    preLuauWaypointSnapshot = _uiState.value.document.rootServices
+    luauEngine.mountPluginInstanceTree(
+      pluginId = plugin.id,
+      pluginName = plugin.name,
+      roots = plugin.rootInstances,
+      fallbackSource = plugin.sourceCode.ifBlank { null },
+    )
+    finalizeLuauUndoIfNeeded("Ran plugin ${plugin.name}")
     _uiState.update { state ->
       state.copy(
         installedPlugins =
@@ -2494,8 +3065,78 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           }
       )
     }
-    logOutput("Plugin [${plugin.name}]: Invoked toolbar action (${plugin.sourceLabel}).", OutputLogLevel.Print)
-    showToast("Ran plugin: ${plugin.name}")
+  }
+
+  fun clickPluginToolbarButton(pluginId: String, buttonId: String) {
+    preLuauWaypointSnapshot = _uiState.value.document.rootServices
+    luauEngine.fireToolbarButtonClick(pluginId, buttonId)
+    finalizeLuauUndoIfNeeded("Plugin $buttonId")
+    _uiState.update { state ->
+      state.copy(
+        installedPlugins =
+          state.installedPlugins.map {
+            if (it.id == pluginId) it.copy(actionCount = it.actionCount + 1) else it
+          }
+      )
+    }
+  }
+
+  fun movePluginWidget(widgetId: String, dx: Float, dy: Float) {
+    _uiState.update { state ->
+      state.copy(
+        pluginDockWidgets =
+          state.pluginDockWidgets.map { w ->
+            if (w.widgetId == widgetId) {
+              w.copy(
+                floatX = (w.floatX + dx).coerceAtLeast(0f),
+                floatY = (w.floatY + dy).coerceAtLeast(0f),
+              )
+            } else {
+              w
+            }
+          }
+      )
+    }
+  }
+
+  fun resizePluginWidget(widgetId: String, dwDp: Float, dhDp: Float) {
+    _uiState.update { state ->
+      state.copy(
+        pluginDockWidgets =
+          state.pluginDockWidgets.map { w ->
+            if (w.widgetId == widgetId) {
+              w.copy(
+                floatWidthDp = (w.floatWidthDp + dwDp).coerceIn(180f, 480f),
+                floatHeightDp = (w.floatHeightDp + dhDp).coerceIn(160f, 520f),
+              )
+            } else {
+              w
+            }
+          }
+      )
+    }
+  }
+
+  fun setPluginWidgetEnabled(widgetId: String, enabled: Boolean) {
+    luauEngine.setWidgetEnabled(widgetId, enabled)
+    _uiState.update { state ->
+      state.copy(
+        pluginDockWidgets =
+          state.pluginDockWidgets.map { w ->
+            if (w.widgetId == widgetId) w.copy(enabled = enabled) else w
+          }
+      )
+    }
+  }
+
+  fun invokePluginWidgetButton(instanceId: String) {
+    preLuauWaypointSnapshot = _uiState.value.document.rootServices
+    luauEngine.fireGuiButtonClick(instanceId)
+    finalizeLuauUndoIfNeeded("Plugin UI Action")
+  }
+
+  fun updatePluginWidgetText(instanceId: String, newText: String) {
+    luauEngine.updateWidgetGuiText(instanceId, newText)
   }
 
   fun showToast(message: String) = _uiState.update { it.copy(toastMessage = message) }

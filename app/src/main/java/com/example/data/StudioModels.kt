@@ -70,6 +70,13 @@ data class OutputLogEntry(
   val level: OutputLogLevel = OutputLogLevel.Info,
 )
 
+enum class OutputLogFilter(val label: String) {
+  All("All"),
+  Messages("Messages"),
+  Warnings("Warnings"),
+  Errors("Errors"),
+}
+
 enum class StudioPanelId(val title: String) {
   Explorer("Explorer"),
   Properties("Properties"),
@@ -114,6 +121,22 @@ data class InstalledPlugin(
   val enabled: Boolean = true,
   val ribbonLabel: String = name.take(14),
   val actionCount: Int = 0,
+  val assetId: Long? = null,
+  val sourceCode: String = "",
+  val rootInstances: List<com.example.engine.RobloxInstance> = emptyList(),
+)
+
+data class PluginDockWidgetUiState(
+  val widgetId: String,
+  val pluginId: String,
+  val pluginName: String,
+  val title: String,
+  val enabled: Boolean,
+  val rootInstance: com.example.engine.RobloxInstance,
+  val floatX: Float = 64f,
+  val floatY: Float = 96f,
+  val floatWidthDp: Float = 250f,
+  val floatHeightDp: Float = 240f,
 )
 
 data class PlaceVersionEntry(
