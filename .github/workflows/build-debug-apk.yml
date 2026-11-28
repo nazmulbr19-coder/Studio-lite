@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      upload_artifact:
+        description: 'Also upload as Actions Artifact (requires free Artifact storage quota)'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build-debug-apk:
@@ -39,7 +45,7 @@ jobs:
       - name: Assemble Debug APK
         run: gradle :app:assembleDebug --no-daemon
 
-      - name: Upload Debug APK to GitHub Release (no artifact quota used)
+      - name: Upload Debug APK to GitHub Release (bypasses Actions storage quota)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -53,14 +59,20 @@ jobs:
             gh release upload latest-debug "$APK_PATH" --clobber
           else
             gh release create latest-debug "$APK_PATH" \
+              --target "${{ github.sha }}" \
               --title "Latest Debug APK" \
               --notes "Automated debug APK build from commit ${{ github.sha }}" \
               --prerelease
           fi
+          {
+            echo "### Debug APK Built Successfully"
+            echo "Download \`app-debug.apk\` directly from GitHub Releases (no Actions artifact quota used):"
+            echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/latest-debug"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Debug APK artifact (optional when quota available)
+      - name: Upload Debug APK artifact (opt-in only)
+        if: ${{ inputs.upload_artifact == true }}
         uses: actions/upload-artifact@v6
-        continue-on-error: true
         with:
           name: mobile-studio-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
