@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.engine.BrickColor
+import com.example.engine.Color3
 import com.example.engine.GameAvatarType
 import com.example.engine.PlaceTemplateType
 import java.io.IOException
@@ -14,9 +16,22 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class RobloxAvatarAppearance(
+  val headColor: Color3 = BrickColor.BrightYellow.color3,
+  val torsoColor: Color3 = BrickColor.BrightBlue.color3,
+  val leftArmColor: Color3 = BrickColor.BrightYellow.color3,
+  val rightArmColor: Color3 = BrickColor.BrightYellow.color3,
+  val leftLegColor: Color3 = BrickColor.BrightGreen.color3,
+  val rightLegColor: Color3 = BrickColor.BrightGreen.color3,
+  val preferredRigType: GameAvatarType? = null,
+  val accessoryNames: List<String> = emptyList(),
+  val hasShirtOrPants: Boolean = false,
+)
+
 /**
  * Integrates with real Roblox APIs:
  * - Users v1 (username lookup)
+ * - Avatar v1 (real user avatar body colors, rig type & accessories)
  * - Thumbnails v1 (avatar headshots + universe game icons)
  * - Games v2 & Groups v2 (user games & group games)
  * - Develop v2 / Open Cloud v1 (universe avatar config, place AssetDelivery download & upload)
@@ -96,6 +111,74 @@ class RobloxAccountApi {
       null
     }
   }
+
+  suspend fun fetchUserAvatarAppearance(userId: Long): RobloxAvatarAppearance? =
+    withContext(Dispatchers.IO) {
+      if (userId <= 0L) return@withContext null
+      try {
+        val req =
+          Request.Builder()
+            .url("https://avatar.roblox.com/v1/users/$userId/avatar")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) return@withContext null
+          val obj = JSONObject(resp.body?.string().orEmpty())
+          val bodyColor3s = obj.optJSONObject("bodyColor3s")
+          val bodyColors = obj.optJSONObject("bodyColors")
+
+          fun resolveColor(hexKey: String, idKey: String, fallback: Color3): Color3 {
+            val hex = bodyColor3s?.optString(hexKey)?.trim().orEmpty()
+            if (hex.isNotEmpty()) {
+              Color3.fromHex(if (hex.startsWith("#")) hex else "#$hex")?.let { return it }
+            }
+            val bcId = bodyColors?.optInt(idKey, -1) ?: -1
+            if (bcId > 0) {
+              return BrickColor.fromId(bcId).color3
+            }
+            return fallback
+          }
+
+          val rig =
+            when (obj.optString("playerAvatarType")) {
+              "R6" -> GameAvatarType.R6
+              "R15" -> GameAvatarType.R15
+              else -> null
+            }
+
+          val assets = obj.optJSONArray("assets")
+          val accNames = mutableListOf<String>()
+          var hasClothing = false
+          if (assets != null) {
+            for (i in 0 until assets.length()) {
+              val a = assets.optJSONObject(i) ?: continue
+              val typeName = a.optJSONObject("assetType")?.optString("name").orEmpty()
+              val aName = a.optString("name").orEmpty()
+              if (typeName.contains("Accessory", ignoreCase = true) || typeName.equals("Hat", ignoreCase = true) || typeName.equals("HairAccessory", ignoreCase = true)) {
+                if (aName.isNotBlank()) accNames.add(aName)
+              }
+              if (typeName.equals("Shirt", ignoreCase = true) || typeName.equals("Pants", ignoreCase = true)) {
+                hasClothing = true
+              }
+            }
+          }
+
+          RobloxAvatarAppearance(
+            headColor = resolveColor("headColor3", "headColorId", BrickColor.BrightYellow.color3),
+            torsoColor = resolveColor("torsoColor3", "torsoColorId", BrickColor.BrightBlue.color3),
+            leftArmColor = resolveColor("leftArmColor3", "leftArmColorId", BrickColor.BrightYellow.color3),
+            rightArmColor = resolveColor("rightArmColor3", "rightArmColorId", BrickColor.BrightYellow.color3),
+            leftLegColor = resolveColor("leftLegColor3", "leftLegColorId", BrickColor.BrightGreen.color3),
+            rightLegColor = resolveColor("rightLegColor3", "rightLegColorId", BrickColor.BrightGreen.color3),
+            preferredRigType = rig,
+            accessoryNames = accNames,
+            hasShirtOrPants = hasClothing,
+          )
+        }
+      } catch (_: Exception) {
+        null
+      }
+    }
 
   private fun fetchUniverseIcons(universeIds: List<Long>): Map<Long, String> {
     if (universeIds.isEmpty()) return emptyMap()

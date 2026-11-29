@@ -98,6 +98,14 @@ class RobloxLuauEngine(
   private var dirtyTree = false
   private var batchDepth = 0
 
+  // Playtest runtime state & persistent RunService signals
+  private val heartbeatSignal = RobloxLuaDatatypes.LuaSignal()
+  private val renderSteppedSignal = RobloxLuaDatatypes.LuaSignal()
+  private val steppedSignal = RobloxLuaDatatypes.LuaSignal()
+  private var localPlayerId: String? = null
+  private val playerAddedSignal = RobloxLuaDatatypes.LuaSignal()
+  private val playerRemovingSignal = RobloxLuaDatatypes.LuaSignal()
+
   init {
     RobloxLuaDatatypes.installGlobals(globals)
     installPrintWarnError()
@@ -324,6 +332,96 @@ class RobloxLuauEngine(
     }
   }
 
+  fun setPlaytestLocalPlayer(playerId: String?) {
+    localPlayerId = playerId
+    if (playerId != null && playerAddedSignal.hasListeners()) {
+      runInTransaction {
+        if (nodeMap.containsKey(playerId)) {
+          playerAddedSignal.fire(proxyFor(playerId)) { err ->
+            host.onLog("Players.PlayerAdded error: $err", OutputLogLevel.Error)
+          }
+        }
+      }
+    }
+  }
+
+  fun resetPlaytestRuntime() {
+    localPlayerId = null
+    heartbeatSignal.clear()
+    renderSteppedSignal.clear()
+    steppedSignal.clear()
+    playerAddedSignal.clear()
+    playerRemovingSignal.clear()
+    signalsMap.clear()
+    moduleCache.clear()
+    proxyCache.clear()
+  }
+
+  fun hasRunServiceListeners(): Boolean =
+    heartbeatSignal.hasListeners() || renderSteppedSignal.hasListeners() || steppedSignal.hasListeners()
+
+  fun hasSignalConnections(instId: String, signalName: String): Boolean =
+    signalsMap[instId]?.get(signalName)?.hasListeners() == true
+
+  fun fireRunServiceStep(dtSec: Float) {
+    if (!hasRunServiceListeners()) return
+    runInTransaction {
+      val dtLua = LuaValue.valueOf(dtSec.toDouble())
+      val elapsedLua = LuaValue.valueOf((System.nanoTime() - startNano) / 1_000_000_000.0)
+      if (steppedSignal.hasListeners()) {
+        steppedSignal.fire(elapsedLua, dtLua) { err ->
+          host.onLog("RunService.Stepped error: $err", OutputLogLevel.Error)
+        }
+      }
+      if (renderSteppedSignal.hasListeners()) {
+        renderSteppedSignal.fire(dtLua) { err ->
+          host.onLog("RunService.RenderStepped error: $err", OutputLogLevel.Error)
+        }
+      }
+      if (heartbeatSignal.hasListeners()) {
+        heartbeatSignal.fire(dtLua) { err ->
+          host.onLog("RunService.Heartbeat error: $err", OutputLogLevel.Error)
+        }
+      }
+    }
+  }
+
+  fun firePartTouched(worldPartId: String, charPartId: String) {
+    val worldSig = signalsMap[worldPartId]?.get("Touched")?.takeIf { it.hasListeners() }
+    val charSig = signalsMap[charPartId]?.get("Touched")?.takeIf { it.hasListeners() }
+    if (worldSig == null && charSig == null) return
+    runInTransaction {
+      if (worldSig != null && nodeMap.containsKey(charPartId)) {
+        worldSig.fire(proxyFor(charPartId)) { err ->
+          host.onLog("Touched handler error: $err", OutputLogLevel.Error)
+        }
+      }
+      if (charSig != null && nodeMap.containsKey(worldPartId)) {
+        charSig.fire(proxyFor(worldPartId)) { err ->
+          host.onLog("Character Touched error: $err", OutputLogLevel.Error)
+        }
+      }
+    }
+  }
+
+  fun fireHumanoidDied(humanoidId: String) {
+    val diedSig = signalsMap[humanoidId]?.get("Died")?.takeIf { it.hasListeners() } ?: return
+    runInTransaction {
+      diedSig.fire { err ->
+        host.onLog("Humanoid.Died error: $err", OutputLogLevel.Error)
+      }
+    }
+  }
+
+  fun firePlayerChatted(playerId: String, message: String) {
+    val chattedSig = signalsMap[playerId]?.get("Chatted")?.takeIf { it.hasListeners() } ?: return
+    runInTransaction {
+      chattedSig.fire(LuaValue.valueOf(message), LuaValue.NIL) { err ->
+        host.onLog("Player.Chatted error: $err", OutputLogLevel.Error)
+      }
+    }
+  }
+
   fun getActiveWidgets(): List<PluginDockWidgetRuntime> = widgetHosts.values.toList()
 
   fun getToolbarButtons(): List<PluginToolbarButtonRuntime> = toolbarButtons.values.map { it.first }
@@ -504,6 +602,7 @@ class RobloxLuauEngine(
       "CollectionService" -> createCollectionService()
       "RunService" -> createRunService()
       "LogService" -> createLogService()
+      "Players" -> createPlayersService()
       else -> {
         val existing = rootServiceIds.mapNotNull { nodeMap[it] }.firstOrNull {
           it.className == serviceName || it.name == serviceName
@@ -520,6 +619,75 @@ class RobloxLuauEngine(
         }
       }
     }
+  }
+
+  private fun createPlayersService(): LuaTable {
+    val existing = rootServiceIds.mapNotNull { nodeMap[it] }.firstOrNull {
+      it.className == "Players" || it.name == "Players"
+    }
+    val playersSvcId =
+      existing?.id ?: run {
+        val created = RobloxInstance(id = "SVC_Players", className = "Players", name = "Players", isService = true)
+        nodeMap[created.id] = created
+        parentMap[created.id] = null
+        rootServiceIds.add(created.id)
+        dirtyTree = true
+        created.id
+      }
+
+    fun resolveLocalPlayer(): RobloxInstance? {
+      val svc = nodeMap[playersSvcId] ?: return null
+      return localPlayerId?.let { nodeMap[it] } ?: svc.children.firstOrNull { it.className == "Player" }
+    }
+
+    val tbl = LuaTable()
+    tbl.rawset(RobloxLuaDatatypes.KEY_TYPE, LuaValue.valueOf("Instance"))
+    tbl.rawset(RobloxLuaDatatypes.KEY_RAW, LuaValue.valueOf(playersSvcId))
+    val mt = LuaTable()
+    mt.rawset("__index", object : TwoArgFunction() {
+      override fun call(self: LuaValue, key: LuaValue): LuaValue {
+        return when (key.tojstring()) {
+          "LocalPlayer" -> resolveLocalPlayer()?.let { proxyFor(it.id) } ?: LuaValue.NIL
+          "PlayerAdded" -> playerAddedSignal.toLuaTable()
+          "PlayerRemoving" -> playerRemovingSignal.toLuaTable()
+          "GetPlayers" -> object : OneArgFunction() {
+            override fun call(s: LuaValue): LuaValue {
+              val arr = LuaTable()
+              val players = nodeMap[playersSvcId]?.children?.filter { it.className == "Player" }.orEmpty()
+              players.forEachIndexed { idx, p -> arr.rawset(idx + 1, proxyFor(p.id)) }
+              return arr
+            }
+          }
+          "GetPlayerFromCharacter" -> object : TwoArgFunction() {
+            override fun call(s: LuaValue, charArg: LuaValue): LuaValue {
+              val charId = extractInstanceId(charArg) ?: return LuaValue.NIL
+              val players = nodeMap[playersSvcId]?.children?.filter { it.className == "Player" }.orEmpty()
+              val matched = players.firstOrNull { p ->
+                val live = nodeMap[p.id] ?: p
+                live.attributes["CharacterId"] == charId || live.name == nodeMap[charId]?.name
+              }
+              return if (matched != null) proxyFor(matched.id) else LuaValue.NIL
+            }
+          }
+          else -> readInstanceMember(playersSvcId, key.tojstring())
+        }
+      }
+    })
+    mt.rawset("__newindex", object : ThreeArgFunction() {
+      override fun call(self: LuaValue, key: LuaValue, value: LuaValue): LuaValue {
+        writeInstanceProperty(playersSvcId, key.tojstring(), value)
+        return LuaValue.NIL
+      }
+    })
+    mt.rawset("__eq", object : TwoArgFunction() {
+      override fun call(a: LuaValue, b: LuaValue) =
+        LuaBoolean.valueOf(extractInstanceId(a) == extractInstanceId(b))
+    })
+    mt.rawset("__tostring", object : OneArgFunction() {
+      override fun call(a: LuaValue) = LuaValue.valueOf("Players")
+    })
+    tbl.setmetatable(mt)
+    return tbl
   }
 
   // ---- Roblox Studio Services ----
@@ -676,14 +844,17 @@ class RobloxLuauEngine(
 
   private fun createRunService(): LuaTable {
     val svc = LuaTable()
+    svc.rawset(RobloxLuaDatatypes.KEY_TYPE, LuaValue.valueOf("Instance"))
+    svc.rawset("ClassName", LuaValue.valueOf("RunService"))
+    svc.rawset("Name", LuaValue.valueOf("RunService"))
     svc.rawset("IsStudio", object : OneArgFunction() { override fun call(s: LuaValue) = LuaValue.TRUE })
     svc.rawset("IsEdit", object : OneArgFunction() { override fun call(s: LuaValue) = LuaBoolean.valueOf(!host.isPlaytesting()) })
     svc.rawset("IsRunning", object : OneArgFunction() { override fun call(s: LuaValue) = LuaBoolean.valueOf(host.isPlaytesting()) })
     svc.rawset("IsServer", object : OneArgFunction() { override fun call(s: LuaValue) = LuaValue.TRUE })
     svc.rawset("IsClient", object : OneArgFunction() { override fun call(s: LuaValue) = LuaBoolean.valueOf(host.isPlaytesting()) })
-    svc.rawset("Heartbeat", RobloxLuaDatatypes.LuaSignal().toLuaTable())
-    svc.rawset("RenderStepped", RobloxLuaDatatypes.LuaSignal().toLuaTable())
-    svc.rawset("Stepped", RobloxLuaDatatypes.LuaSignal().toLuaTable())
+    svc.rawset("Heartbeat", heartbeatSignal.toLuaTable())
+    svc.rawset("RenderStepped", renderSteppedSignal.toLuaTable())
+    svc.rawset("Stepped", steppedSignal.toLuaTable())
     return svc
   }
 
@@ -854,9 +1025,43 @@ class RobloxLuauEngine(
       "LeftSurface" -> enumLookup("SurfaceType", inst.leftSurface.name)
       "RightSurface" -> enumLookup("SurfaceType", inst.rightSurface.name)
       "PrimaryPart" -> inst.attributes["PrimaryPartId"]?.let { proxyFor(it) } ?: LuaValue.NIL
+      "Character" -> {
+        val charId = inst.attributes["CharacterId"]
+        if (charId != null && nodeMap.containsKey(charId)) {
+          proxyFor(charId)
+        } else {
+          val ws = rootServiceIds.mapNotNull { nodeMap[it] }.firstOrNull { it.className == "Workspace" || it.name == "Workspace" }
+          val byName = ws?.children?.firstOrNull { it.className == "Model" && it.name == inst.name }
+          if (byName != null) proxyFor(byName.id) else LuaValue.NIL
+        }
+      }
+      "RigType" -> enumLookup("HumanoidRigType", inst.attributes["RigType"] ?: "R6")
       // Signals
-      "Changed", "ChildAdded", "ChildRemoved", "DescendantAdded", "MouseButton1Click", "Activated", "FocusLost" ->
+      "Changed", "ChildAdded", "ChildRemoved", "DescendantAdded",
+      "MouseButton1Click", "Activated", "FocusLost",
+      "Touched", "TouchEnded", "Died", "Running", "Jumping",
+      "Chatted", "CharacterAdded", "CharacterRemoving" ->
         signalFor(id, key).toLuaTable()
+      // Humanoid methods
+      "TakeDamage" -> object : TwoArgFunction() {
+        override fun call(s: LuaValue, amtArg: LuaValue): LuaValue {
+          val curHum = nodeMap[id] ?: return LuaValue.NIL
+          val dmg = amtArg.optdouble(0.0).toFloat()
+          val maxHp = curHum.attributes["MaxHealth"]?.toFloatOrNull()?.coerceAtLeast(1f) ?: 100f
+          val curHp = curHum.attributes["Health"]?.toFloatOrNull() ?: maxHp
+          val nextHp = (curHp - dmg).coerceIn(0f, maxHp)
+          val hpStr = if (kotlin.math.abs(nextHp - nextHp.toInt()) < 1e-4f) nextHp.toInt().toString() else nextHp.toString()
+          nodeMap[id] = curHum.copy(attributes = curHum.attributes + ("Health" to hpStr))
+          dirtyTree = true
+          signalsMap[id]?.get("Changed")?.fire(LuaValue.valueOf("Health"))
+          if (curHp > 0f && nextHp <= 0f) {
+            signalsMap[id]?.get("Died")?.fire { err ->
+              host.onLog("Humanoid.Died error: $err", OutputLogLevel.Error)
+            }
+          }
+          return LuaValue.NIL
+        }
+      }
       // Methods
       "FindFirstChild" -> object : VarArgFunction() {
         override fun invoke(args: Varargs): LuaValue {
@@ -876,8 +1081,8 @@ class RobloxLuauEngine(
       "FindFirstChildOfClass", "FindFirstChildWhichIsA" -> object : VarArgFunction() {
         override fun invoke(args: Varargs): LuaValue {
           val cls = args.checkjstring(2)
-          val cur = nodeMap[id] ?: return LuaValue.NIL
-          val match = cur.children.firstOrNull { isInstanceClassMatch(it, cls) }
+          val recursive = args.optboolean(3, false)
+          val match = findChildByClass(id, cls, recursive)
           return if (match != null) proxyFor(match.id) else LuaValue.NIL
         }
       }
@@ -1075,6 +1280,24 @@ class RobloxLuauEngine(
       "BackSurface" -> { nodeMap[id] = cur.copy(backSurface = parseSurface(value)); dirtyTree = true }
       "LeftSurface" -> { nodeMap[id] = cur.copy(leftSurface = parseSurface(value)); dirtyTree = true }
       "RightSurface" -> { nodeMap[id] = cur.copy(rightSurface = parseSurface(value)); dirtyTree = true }
+      "Health" -> {
+        if (cur.className == "Humanoid") {
+          val maxHp = cur.attributes["MaxHealth"]?.toFloatOrNull()?.coerceAtLeast(1f) ?: 100f
+          val prevHp = cur.attributes["Health"]?.toFloatOrNull() ?: maxHp
+          val nextHp = value.tofloat().coerceIn(0f, maxHp)
+          val hpStr = if (kotlin.math.abs(nextHp - nextHp.toInt()) < 1e-4f) nextHp.toInt().toString() else nextHp.toString()
+          nodeMap[id] = cur.copy(attributes = cur.attributes + ("Health" to hpStr))
+          dirtyTree = true
+          if (prevHp > 0f && nextHp <= 0f) {
+            signalsMap[id]?.get("Died")?.fire { err ->
+              host.onLog("Humanoid.Died error: $err", OutputLogLevel.Error)
+            }
+          }
+        } else {
+          nodeMap[id] = cur.copy(attributes = cur.attributes + (key to serializeLuaAttr(value)))
+          dirtyTree = true
+        }
+      }
       else -> {
         val serialized = serializeLuaAttr(value)
         nodeMap[id] = cur.copy(attributes = cur.attributes + (key to serialized))
@@ -1110,6 +1333,19 @@ class RobloxLuauEngine(
       if (liveC.name == name) return liveC
       if (recursive) {
         val nested = findChildByName(liveC.id, name, true)
+        if (nested != null) return nested
+      }
+    }
+    return null
+  }
+
+  private fun findChildByClass(parentId: String, cls: String, recursive: Boolean): RobloxInstance? {
+    val parent = nodeMap[parentId] ?: return null
+    for (c in parent.children) {
+      val liveC = nodeMap[c.id] ?: c
+      if (isInstanceClassMatch(liveC, cls)) return liveC
+      if (recursive) {
+        val nested = findChildByClass(liveC.id, cls, true)
         if (nested != null) return nested
       }
     }

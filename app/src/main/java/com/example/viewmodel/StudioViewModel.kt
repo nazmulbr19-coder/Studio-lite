@@ -4,18 +4,23 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.BubbleChatEntry
 import com.example.data.CloudPlaceItem
 import com.example.data.DockLayoutMetrics
 import com.example.data.DockZone
+import com.example.data.InGameChatMessage
 import com.example.data.InstalledPlugin
 import com.example.data.OutputLogEntry
 import com.example.data.OutputLogFilter
 import com.example.data.PanelDockState
 import com.example.data.PlaceVersionEntry
+import com.example.data.PlaytestMenuTab
+import com.example.data.PlaytestRuntimeStats
 import com.example.data.PluginDockWidgetUiState
 import com.example.data.RecentPlaceEntry
 import com.example.data.RobloxAccountApi
 import com.example.data.RobloxAccountProfile
+import com.example.data.RobloxAvatarAppearance
 import com.example.data.RobloxOAuthManager
 import com.example.data.RobloxToolboxApi
 import com.example.data.StartPageTab
@@ -48,23 +53,32 @@ import com.example.engine.luau.LuauEngineHost
 import com.example.engine.luau.PluginDockWidgetRuntime
 import com.example.engine.luau.PluginToolbarButtonRuntime
 import com.example.engine.luau.RobloxLuauEngine
+import com.example.engine.playtest.CharacterAnimState
+import com.example.engine.playtest.CharacterRuntimeState
+import com.example.engine.playtest.PlaytestPhysicsController
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class CameraState(
   val target: Vector3 = Vector3(0f, 1.5f, 0f),
   val yawDeg: Float = 38f,
   val pitchDeg: Float = 26f,
   val distance: Float = 34f,
+  val shoulderOffset: Vector3 = Vector3.Zero,
 )
 
 data class StudioUiState(
@@ -101,6 +115,16 @@ data class StudioUiState(
   val activeTool: EditorTool = EditorTool.Select,
   val isViewportFullscreen: Boolean = false,
   val isPlaytesting: Boolean = false,
+  val isShiftLockActive: Boolean = false,
+  val isEscapeMenuOpen: Boolean = false,
+  val activeEscapeMenuTab: PlaytestMenuTab = PlaytestMenuTab.People,
+  val isPlayerListVisible: Boolean = true,
+  val isChatOpen: Boolean = false,
+  val chatMessages: List<InGameChatMessage> = emptyList(),
+  val activeBubbleChat: BubbleChatEntry? = null,
+  val playtestCharacterModelId: String? = null,
+  val playtestLocalPlayerId: String? = null,
+  val playtestStats: PlaytestRuntimeStats = PlaytestRuntimeStats(),
   val camera: CameraState = CameraState(),
   val outputLogs: List<OutputLogEntry> = emptyList(),
   val outputFilter: OutputLogFilter = OutputLogFilter.All,
@@ -182,10 +206,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   private val redoStack = ArrayDeque<List<RobloxInstance>>()
   private var prePlaySnapshot: List<RobloxInstance>? = null
   private var prePlaySelectionId: String? = null
+  private var prePlayCamera: CameraState? = null
   private var preGizmoSnapshot: List<RobloxInstance>? = null
   private var preLuauWaypointSnapshot: List<RobloxInstance>? = null
   private var nextLogId = 1L
   private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+  // Phase 9 Playtest Runtime state
+  private val avatarAppearanceCache = mutableMapOf<Long, RobloxAvatarAppearance>()
+  private var playtestLoopJob: Job? = null
+  private var characterRuntimeState: CharacterRuntimeState? = null
+  @Volatile private var playMoveRight: Float = 0f
+  @Volatile private var playMoveForward: Float = 0f
+  @Volatile private var playJumpQueued: Boolean = false
+  private var nextChatMsgId = 1L
+  private var nextBubbleId = 1L
+  private var isStartingPlaytest = false
 
   private val luauEngine: RobloxLuauEngine =
     RobloxLuauEngine(
@@ -396,6 +432,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             result.notes.forEach { logOutput(it, OutputLogLevel.Warning) }
           }
           is RbxFileCodec.LoadResult.Error -> {
+            logOutput("Failed to open recent place ${entry.title}: ${result.message}", OutputLogLevel.Error)
             showToast(result.message)
             openTemplate(entry.templateType, entry.title)
           }
@@ -621,6 +658,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   private fun enterEditorWithDocument(doc: PlaceDocument, logMessage: String) {
+    if (_uiState.value.isPlaytesting) {
+      stopPlaytest()
+    }
+    playtestLoopJob?.cancel()
+    playtestLoopJob = null
+    characterRuntimeState = null
+    luauEngine.resetPlaytestRuntime()
+    prePlaySnapshot = null
+    prePlaySelectionId = null
+    prePlayCamera = null
+    preGizmoSnapshot = null
+    preLuauWaypointSnapshot = null
     undoStack.clear()
     redoStack.clear()
     val firstSelectable =
@@ -632,6 +681,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         isDirty = false,
         pendingUnsavedAction = null,
         loadingMessage = null,
+        editingScriptId = null,
+        renameTargetId = null,
+        colorPickerTargetId = null,
+        showMaterialPicker = false,
+        insertObjectTargetParentId = null,
+        surfacePickerTargetId = null,
+        showGameSettingsModal = false,
+        showRigBuilderDialog = false,
+        showVersionHistoryDialog = false,
+        showPublishDialog = false,
+        showOpenFromRobloxDialog = false,
         document = doc,
         selectedInstanceId = firstSelectable,
         selectedInstanceIds = setOf(firstSelectable),
@@ -726,11 +786,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun navigateToHomeStartPage() {
     if (_uiState.value.isPlaytesting) stopPlaytest()
+    playtestLoopJob?.cancel()
+    playtestLoopJob = null
+    luauEngine.resetPlaytestRuntime()
+    preGizmoSnapshot = null
+    preLuauWaypointSnapshot = null
     _uiState.update {
       it.copy(
         isInEditor = false,
         isViewportFullscreen = false,
         pendingUnsavedAction = null,
+        editingScriptId = null,
         isDirty = false,
       )
     }
@@ -950,12 +1016,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun updateSettings(transform: (StudioSettingsState) -> StudioSettingsState) {
     viewModelScope.launch { repository.updateSettings(transform) }
+    val nextSettings = transform(_uiState.value.settings)
+    if (_uiState.value.isPlaytesting && !nextSettings.shiftLockEnabled && _uiState.value.isShiftLockActive) {
+      _uiState.update {
+        it.copy(
+          isShiftLockActive = false,
+          camera = it.camera.copy(shoulderOffset = Vector3.Zero),
+        )
+      }
+    }
   }
 
   fun updateAvatarType(type: GameAvatarType) {
     _uiState.update { state ->
-      state.copy(document = state.document.copy(avatarType = type), isDirty = true)
+      state.copy(
+        document = state.document.copy(avatarType = type),
+        settings = state.settings.copy(playtestAvatarRig = type),
+        isDirty = true,
+      )
     }
+    viewModelScope.launch { repository.updateSettings { it.copy(playtestAvatarRig = type) } }
     logOutput("Game Settings: Avatar type set to ${type.displayName}", OutputLogLevel.Info)
   }
 
@@ -998,6 +1078,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { state ->
       state.copy(
         isDirty = true,
+        settings = state.settings.copy(playtestAvatarRig = avatarType),
         document =
           state.document.copy(
             title = cleanTitle,
@@ -1009,6 +1090,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
           ),
       )
     }
+    viewModelScope.launch { repository.updateSettings { it.copy(playtestAvatarRig = avatarType) } }
     logOutput(
       "Game Settings updated: \"$cleanTitle\", Avatar=${avatarType.displayName}, Gravity=$gravity, WalkSpeed=$walkSpeed, JumpPower=$jumpPower",
       OutputLogLevel.Info,
@@ -1199,45 +1281,205 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun startPlaytest(atCamera: Boolean = false) {
     val state = _uiState.value
-    if (state.isPlaytesting) return
+    if (state.isPlaytesting || isStartingPlaytest) return
+    isStartingPlaytest = true
+
+    preGizmoSnapshot = null
+    preLuauWaypointSnapshot = null
     prePlaySnapshot = state.document.rootServices
     prePlaySelectionId = state.selectedInstanceId
+    prePlayCamera = state.camera
 
-    val spawnPos =
-      if (atCamera) {
-        Vector3(state.camera.target.x, 0.5f, state.camera.target.z)
-      } else {
-        val spawn =
-          DataModelTreeOps.collectAllParts(state.document.rootServices)
-            .firstOrNull { it.className == "SpawnLocation" }
-        spawn?.let { Vector3(it.position.x, it.position.y + it.size.y * 0.5f, it.position.z) }
-          ?: Vector3(0f, 0.5f, 0f)
+    viewModelScope.launch {
+      try {
+        val currentState = _uiState.value
+        val baseRoot = currentState.document.rootServices
+        val account = currentState.activeAccount
+        val useRobloxAvatar =
+          currentState.settings.playtestAvatarMode != "Default Avatar" &&
+            account != null &&
+            account.isVerifiedOnline &&
+            account.userId > 0L
+
+        val appearance: RobloxAvatarAppearance? =
+          if (useRobloxAvatar && account != null) {
+            avatarAppearanceCache[account.userId] ?: withTimeoutOrNull(1500L) {
+              accountApi.fetchUserAvatarAppearance(account.userId)
+            }?.also { fetched -> avatarAppearanceCache[account.userId] = fetched }
+          } else {
+            null
+          }
+
+        val resolvedRig = currentState.document.avatarType
+
+        val starterPlayer = DataModelTreeOps.findService(baseRoot, "StarterPlayer")
+        val walkSpeed = starterPlayer?.attributes?.get("CharacterWalkSpeed")?.toFloatOrNull() ?: 16f
+        val jumpPower = starterPlayer?.attributes?.get("CharacterJumpPower")?.toFloatOrNull() ?: 50f
+
+        val spawnPos =
+          PlaytestPhysicsController.findSpawnFeetPosition(
+            services = baseRoot,
+            atCameraTarget = if (atCamera) currentState.camera.target else null,
+          )
+        val playerName = account?.username ?: "Player1"
+        val displayName = account?.displayName ?: playerName
+        val userId = account?.userId ?: 0L
+
+        val rawRig =
+          PlaceTemplates.createCharacterRig(
+            rigType = resolvedRig,
+            origin = spawnPos,
+            rigName = playerName,
+            appearance = appearance,
+            walkSpeed = walkSpeed,
+            jumpPower = jumpPower,
+          )
+
+        // Clone StarterCharacterScripts -> Character Model
+        val starterCharScripts =
+          starterPlayer?.children?.firstOrNull { it.className == "StarterCharacterScripts" || it.name == "StarterCharacterScripts" }
+        val charScriptClones = starterCharScripts?.children?.map { it.deepCopyWithNewIds() }.orEmpty()
+        val rig = rawRig.copy(children = rawRig.children + charScriptClones)
+        val humanoid = rig.children.firstOrNull { it.className == "Humanoid" }
+
+        // Clone StarterGui -> PlayerGui, StarterPack -> Backpack, StarterPlayerScripts -> PlayerScripts
+        val starterGui = DataModelTreeOps.findService(baseRoot, "StarterGui")
+        val starterPack = DataModelTreeOps.findService(baseRoot, "StarterPack")
+        val starterPlayerScripts =
+          starterPlayer?.children?.firstOrNull { it.className == "StarterPlayerScripts" || it.name == "StarterPlayerScripts" }
+
+        val playerGui =
+          RobloxInstance(
+            className = "PlayerGui",
+            name = "PlayerGui",
+            children = starterGui?.children?.map { it.deepCopyWithNewIds() }.orEmpty(),
+          )
+        val backpack =
+          RobloxInstance(
+            className = "Backpack",
+            name = "Backpack",
+            children = starterPack?.children?.map { it.deepCopyWithNewIds() }.orEmpty(),
+          )
+        val playerScripts =
+          RobloxInstance(
+            className = "PlayerScripts",
+            name = "PlayerScripts",
+            children = starterPlayerScripts?.children?.map { it.deepCopyWithNewIds() }.orEmpty(),
+          )
+
+        val localPlayer =
+          RobloxInstance(
+            className = "Player",
+            name = playerName,
+            attributes =
+              mapOf(
+                "UserId" to userId.toString(),
+                "DisplayName" to displayName,
+                "CharacterId" to rig.id,
+              ),
+            children = listOf(playerGui, backpack, playerScripts),
+          )
+
+        // Ensure Players service exists in rootServices and add LocalPlayer + Rig to Workspace
+        var runtimeRoot =
+          if (DataModelTreeOps.findService(baseRoot, "Players") != null) baseRoot
+          else baseRoot + RobloxInstance(id = "SVC_Players", className = "Players", name = "Players", isService = true)
+
+        val playersSvcId = DataModelTreeOps.findService(runtimeRoot, "Players")?.id ?: "SVC_Players"
+        runtimeRoot = DataModelTreeOps.addChild(runtimeRoot, playersSvcId, localPlayer)
+        runtimeRoot = DataModelTreeOps.addChild(runtimeRoot, "SVC_Workspace", rig)
+
+        luauEngine.resetPlaytestRuntime()
+        playMoveRight = 0f
+        playMoveForward = 0f
+        playJumpQueued = false
+
+        characterRuntimeState =
+          CharacterRuntimeState(
+            characterModelId = rig.id,
+            humanoidId = humanoid?.id ?: "",
+            rigType = resolvedRig,
+            feetPosition = spawnPos,
+            spawnFeetPosition = spawnPos,
+            yawDeg = currentState.camera.yawDeg,
+            health = 100f,
+            maxHealth = 100f,
+          )
+
+        val initialCamDist =
+          if (currentState.settings.playtestCameraMode == "LockFirstPerson") 0.5f else 14f
+        val initialShiftLock = currentState.settings.playtestCameraMode == "LockFirstPerson"
+        val playCam =
+          CameraState(
+            target = spawnPos + Vector3(0f, 3.8f, 0f),
+            yawDeg = currentState.camera.yawDeg,
+            pitchDeg = 18f,
+            distance = initialCamDist,
+            shoulderOffset = Vector3.Zero,
+          )
+
+        val partCount = DataModelTreeOps.collectAllParts(runtimeRoot).size
+        val welcomeMsg =
+          InGameChatMessage(
+            id = nextChatMsgId++,
+            senderDisplayName = "System",
+            senderUsername = "System",
+            text = "Playtest started. Type /help or /e dance in chat.",
+            isSystem = true,
+          )
+
+        _uiState.update {
+          it.copy(
+            isPlaytesting = true,
+            isShiftLockActive = initialShiftLock,
+            isEscapeMenuOpen = false,
+            activeEscapeMenuTab = PlaytestMenuTab.People,
+            isPlayerListVisible = true,
+            isChatOpen = false,
+            chatMessages = listOf(welcomeMsg),
+            activeBubbleChat = null,
+            playtestCharacterModelId = rig.id,
+            playtestLocalPlayerId = localPlayer.id,
+            playtestStats =
+              PlaytestRuntimeStats(
+                fps = 60,
+                frameTimeMs = 16.6f,
+                partCount = partCount,
+                playerPosition = spawnPos,
+                speed = 0f,
+                health = 100f,
+                maxHealth = 100f,
+                rigType = resolvedRig,
+                isGrounded = true,
+              ),
+            document = it.document.copy(rootServices = runtimeRoot),
+            camera = playCam,
+            selectedInstanceId = rig.id,
+            selectedInstanceIds = setOf(rig.id),
+            expandedNodeIds = it.expandedNodeIds + "SVC_Workspace" + playersSvcId + rig.id,
+            canUndo = false,
+            canRedo = false,
+          )
+        }
+
+        luauEngine.syncFromHost()
+        luauEngine.setPlaytestLocalPlayer(localPlayer.id)
+
+        logOutput(
+          "RunService: Playtest started (${if (atCamera) "Play Here" else "Play"}) • Avatar: ${resolvedRig.displayName} (@$playerName)",
+          OutputLogLevel.Print,
+        )
+        logOutput(
+          "Character animations using Roblox's default ${resolvedRig.displayName} animations",
+          OutputLogLevel.Info,
+        )
+        runPlaytestScripts()
+        startPlaytestLoop()
+        showToast("Playtest started (${resolvedRig.displayName})")
+      } finally {
+        isStartingPlaytest = false
       }
-    val playerName = state.activeAccount?.username ?: "Player1"
-    val rig =
-      PlaceTemplates.createCharacterRig(
-        rigType = state.document.avatarType,
-        origin = spawnPos,
-        rigName = playerName,
-      )
-    val updated = DataModelTreeOps.addChild(state.document.rootServices, "SVC_Workspace", rig)
-    _uiState.update {
-      it.copy(
-        isPlaytesting = true,
-        document = it.document.copy(rootServices = updated),
-        selectedInstanceId = rig.id,
-        selectedInstanceIds = setOf(rig.id),
-        expandedNodeIds = it.expandedNodeIds + "SVC_Workspace" + rig.id,
-        canUndo = false,
-        canRedo = false,
-      )
     }
-    logOutput(
-      "RunService: Playtest started (${if (atCamera) "Play Here" else "Play"}) • Avatar: ${state.document.avatarType.displayName} (@$playerName)",
-      OutputLogLevel.Print,
-    )
-    runPlaytestScripts()
-    showToast("Playtest started (${state.document.avatarType.displayName})")
   }
 
   private fun runPlaytestScripts() {
@@ -1253,16 +1495,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         collectScripts(node.children)
       }
     }
-    val runnableServiceNames =
-      setOf(
-        "Workspace",
-        "ReplicatedFirst",
-        "ServerScriptService",
-        "StarterGui",
-        "StarterPack",
-        "StarterPlayer",
-      )
-    root.filter { it.name in runnableServiceNames }.forEach { svc -> collectScripts(svc.children) }
+    val orderedServiceNames = listOf("ReplicatedFirst", "ServerScriptService", "Workspace", "Players")
+    for (svcName in orderedServiceNames) {
+      root.firstOrNull { it.name == svcName || it.className == svcName }?.let { svc ->
+        collectScripts(svc.children)
+      }
+    }
     for (scr in scripts) {
       luauEngine.executeScript(
         source = scr.attributes["Source"].orEmpty(),
@@ -1272,17 +1510,294 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  private fun startPlaytestLoop() {
+    playtestLoopJob?.cancel()
+    playtestLoopJob =
+      viewModelScope.launch {
+        var lastNs = System.nanoTime()
+        while (isActive) {
+          delay(16L)
+          val curState = _uiState.value
+          if (!curState.isPlaytesting) break
+          val charState = characterRuntimeState ?: break
+
+          val nowNs = System.nanoTime()
+          val rawDtMs = ((nowNs - lastNs) / 1_000_000f).coerceIn(4f, 50f)
+          lastNs = nowNs
+          val dtSec = rawDtMs / 1000f
+
+          val paused = curState.isEscapeMenuOpen
+          val moveR = if (paused) 0f else playMoveRight
+          val moveF = if (paused) 0f else playMoveForward
+          val jumpReq =
+            if (paused) {
+              playJumpQueued = false
+              false
+            } else {
+              val q = playJumpQueued
+              playJumpQueued = false
+              q
+            }
+
+          val isFirstPersonLocked = curState.settings.playtestCameraMode == "LockFirstPerson"
+          val effectiveShiftLock =
+            isFirstPersonLocked || (curState.settings.shiftLockEnabled && curState.isShiftLockActive)
+
+          val stepOut =
+            PlaytestPhysicsController.step(
+              services = curState.document.rootServices,
+              state = charState,
+              dtSec = dtSec,
+              moveInputRight = moveR,
+              moveInputForward = moveF,
+              jumpRequested = jumpReq,
+              cameraYawDeg = curState.camera.yawDeg,
+              isShiftLock = effectiveShiftLock,
+            )
+
+          val yawRad = Math.toRadians(curState.camera.yawDeg.toDouble())
+          val inFirstPerson = isFirstPersonLocked || curState.camera.distance <= 2.0f
+          val shoulderOffset =
+            if (effectiveShiftLock && !inFirstPerson) {
+              Vector3((cos(yawRad) * 1.75).toFloat(), 0.25f, (-sin(yawRad) * 1.75).toFloat())
+            } else {
+              Vector3.Zero
+            }
+          val nextCamTarget = charState.feetPosition + Vector3(0f, 3.8f, 0f)
+          val nextCam =
+            curState.camera.copy(
+              target = nextCamTarget,
+              distance = if (isFirstPersonLocked) 0.5f else curState.camera.distance,
+              shoulderOffset = shoulderOffset,
+            )
+
+          val nowMs = System.currentTimeMillis()
+          val nextBubble =
+            curState.activeBubbleChat?.takeIf { nowMs - it.createdAtMs < it.durationMs }
+          val horizSpeed = hypot(charState.velocity.x.toDouble(), charState.velocity.z.toDouble()).toFloat()
+          val nextStats =
+            PlaytestRuntimeStats(
+              fps = (1000f / rawDtMs).toInt().coerceIn(1, 120),
+              frameTimeMs = rawDtMs,
+              partCount = DataModelTreeOps.collectAllParts(stepOut.updatedServices).size,
+              playerPosition = charState.feetPosition,
+              speed = horizSpeed,
+              health = charState.health,
+              maxHealth = charState.maxHealth,
+              rigType = charState.rigType,
+              isGrounded = charState.isGrounded,
+            )
+
+          _uiState.update { stateNow ->
+            if (!stateNow.isPlaytesting) stateNow
+            else stateNow.copy(
+              document = stateNow.document.copy(rootServices = stepOut.updatedServices),
+              camera = nextCam,
+              playtestStats = nextStats,
+              activeBubbleChat = nextBubble,
+              isShiftLockActive = effectiveShiftLock,
+            )
+          }
+
+          if (stepOut.diedTriggered) {
+            val pname = curState.activeAccount?.username ?: "Player1"
+            logOutput("Humanoid.Died (@$pname)", OutputLogLevel.Info)
+            if (charState.humanoidId.isNotEmpty()) {
+              luauEngine.fireHumanoidDied(charState.humanoidId)
+            }
+          }
+
+          if (stepOut.newlyTouchedWorldPartIds.isNotEmpty()) {
+            for ((worldId, charPartId) in stepOut.newlyTouchedWorldPartIds) {
+              if (luauEngine.hasSignalConnections(worldId, "Touched") || luauEngine.hasSignalConnections(charPartId, "Touched")) {
+                luauEngine.firePartTouched(worldId, charPartId)
+              }
+            }
+          }
+
+          if (luauEngine.hasRunServiceListeners()) {
+            luauEngine.fireRunServiceStep(dtSec)
+          }
+        }
+      }
+  }
+
+  fun setPlaytestMovementInput(right: Float, forward: Float) {
+    playMoveRight = right.coerceIn(-1f, 1f)
+    playMoveForward = forward.coerceIn(-1f, 1f)
+  }
+
+  fun triggerPlaytestJump() {
+    if (_uiState.value.isPlaytesting && !_uiState.value.isEscapeMenuOpen) {
+      playJumpQueued = true
+    }
+  }
+
+  fun toggleShiftLock() {
+    val state = _uiState.value
+    if (!state.isPlaytesting || !state.settings.shiftLockEnabled) return
+    val nextLock = !state.isShiftLockActive
+    _uiState.update {
+      it.copy(
+        isShiftLockActive = nextLock,
+        camera = if (!nextLock) it.camera.copy(shoulderOffset = Vector3.Zero) else it.camera,
+      )
+    }
+  }
+
+  fun setEscapeMenuOpen(open: Boolean) {
+    if (open) {
+      playMoveRight = 0f
+      playMoveForward = 0f
+      playJumpQueued = false
+    }
+    _uiState.update { it.copy(isEscapeMenuOpen = open) }
+  }
+
+  fun selectEscapeMenuTab(tab: PlaytestMenuTab) {
+    _uiState.update { it.copy(activeEscapeMenuTab = tab) }
+  }
+
+  fun togglePlaytestPlayerList() {
+    _uiState.update { it.copy(isPlayerListVisible = !it.isPlayerListVisible) }
+  }
+
+  fun togglePlaytestChat() {
+    _uiState.update { it.copy(isChatOpen = !it.isChatOpen) }
+  }
+
+  fun sendPlaytestChatMessage(rawText: String) {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return
+    val state = _uiState.value
+    val account = state.activeAccount
+    val displayName = account?.displayName ?: "Player1"
+    val username = account?.username ?: "Player1"
+
+    when {
+      trimmed.equals("/help", ignoreCase = true) || trimmed == "/?" -> {
+        val helpMsg =
+          InGameChatMessage(
+            id = nextChatMsgId++,
+            senderDisplayName = "System",
+            senderUsername = "System",
+            text = "Chat commands: /help, /?, /e dance, /e wave",
+            isSystem = true,
+          )
+        _uiState.update { it.copy(chatMessages = (it.chatMessages + helpMsg).takeLast(60)) }
+      }
+      trimmed.equals("/e dance", ignoreCase = true) -> {
+        characterRuntimeState?.let { charState ->
+          charState.emoteKind = CharacterAnimState.Dance
+          charState.emoteRemainingSec = 4.5f
+        }
+        val sysMsg =
+          InGameChatMessage(
+            id = nextChatMsgId++,
+            senderDisplayName = "System",
+            senderUsername = "System",
+            text = "$displayName started dancing.",
+            isSystem = true,
+          )
+        _uiState.update { it.copy(chatMessages = (it.chatMessages + sysMsg).takeLast(60)) }
+        state.playtestLocalPlayerId?.let { luauEngine.firePlayerChatted(it, trimmed) }
+      }
+      trimmed.equals("/e wave", ignoreCase = true) -> {
+        characterRuntimeState?.let { charState ->
+          charState.emoteKind = CharacterAnimState.Wave
+          charState.emoteRemainingSec = 2.8f
+        }
+        val sysMsg =
+          InGameChatMessage(
+            id = nextChatMsgId++,
+            senderDisplayName = "System",
+            senderUsername = "System",
+            text = "$displayName waved.",
+            isSystem = true,
+          )
+        _uiState.update { it.copy(chatMessages = (it.chatMessages + sysMsg).takeLast(60)) }
+        state.playtestLocalPlayerId?.let { luauEngine.firePlayerChatted(it, trimmed) }
+      }
+      else -> {
+        val userMsg =
+          InGameChatMessage(
+            id = nextChatMsgId++,
+            senderDisplayName = displayName,
+            senderUsername = username,
+            text = trimmed,
+            isSystem = false,
+          )
+        val bubble =
+          BubbleChatEntry(
+            id = nextBubbleId++,
+            text = trimmed,
+            createdAtMs = System.currentTimeMillis(),
+            durationMs = 8000L,
+          )
+        _uiState.update {
+          it.copy(
+            chatMessages = (it.chatMessages + userMsg).takeLast(60),
+            activeBubbleChat = bubble,
+          )
+        }
+        logOutput("[Chat] @$username: $trimmed", OutputLogLevel.Print)
+        state.playtestLocalPlayerId?.let { luauEngine.firePlayerChatted(it, trimmed) }
+      }
+    }
+  }
+
+  fun resetPlaytestCharacter() {
+    val state = _uiState.value
+    if (!state.isPlaytesting) return
+    val charState = characterRuntimeState ?: return
+    charState.health = 0f
+    val humId = charState.humanoidId
+    if (humId.isNotEmpty()) {
+      val updatedTree =
+        DataModelTreeOps.updateNode(state.document.rootServices, humId) { hum ->
+          hum.copy(attributes = hum.attributes + ("Health" to "0"))
+        }
+      _uiState.update {
+        it.copy(
+          isEscapeMenuOpen = false,
+          document = it.document.copy(rootServices = updatedTree),
+        )
+      }
+    } else {
+      _uiState.update { it.copy(isEscapeMenuOpen = false) }
+    }
+  }
+
   fun stopPlaytest() {
     val state = _uiState.value
     if (!state.isPlaytesting) return
+    playtestLoopJob?.cancel()
+    playtestLoopJob = null
+    characterRuntimeState = null
+    playMoveRight = 0f
+    playMoveForward = 0f
+    playJumpQueued = false
+    luauEngine.resetPlaytestRuntime()
+
     val restored = prePlaySnapshot ?: state.document.rootServices
     val restoredSel = prePlaySelectionId ?: "SVC_Workspace"
+    val restoredCam = prePlayCamera ?: CameraState()
     prePlaySnapshot = null
     prePlaySelectionId = null
+    prePlayCamera = null
+
     _uiState.update {
       it.copy(
         isPlaytesting = false,
+        isShiftLockActive = false,
+        isEscapeMenuOpen = false,
+        isChatOpen = false,
+        chatMessages = emptyList(),
+        activeBubbleChat = null,
+        playtestCharacterModelId = null,
+        playtestLocalPlayerId = null,
         document = it.document.copy(rootServices = restored),
+        camera = restoredCam.copy(shoulderOffset = Vector3.Zero),
         selectedInstanceId = restoredSel,
         selectedInstanceIds = setOf(restoredSel),
         canUndo = undoStack.isNotEmpty(),
@@ -1291,6 +1806,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
     logOutput("RunService: Playtest stopped — runtime DataModel changes discarded.", OutputLogLevel.Info)
     showToast("Playtest stopped")
+  }
+
+  override fun onCleared() {
+    playtestLoopJob?.cancel()
+    super.onCleared()
   }
 
   // DataModel Manipulation + Undo / Redo (ChangeHistoryService)
@@ -1654,13 +2174,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { state ->
       val nextTree =
         DataModelTreeOps.updateNode(state.document.rootServices, updatedInstance.id) { updatedInstance }
-      state.copy(document = state.document.copy(rootServices = nextTree), isDirty = true)
+      state.copy(
+        document = state.document.copy(rootServices = nextTree),
+        isDirty = if (state.isPlaytesting) state.isDirty else true,
+      )
     }
   }
 
   fun logPlaytestUiClick(buttonInst: RobloxInstance) {
     val label = buttonInst.attributes["Text"]?.ifBlank { buttonInst.name } ?: buttonInst.name
     logOutput("[UI] ${buttonInst.className} \"${buttonInst.name}\" Activated (\"$label\")", OutputLogLevel.Print)
+    if (_uiState.value.isPlaytesting) {
+      luauEngine.fireGuiButtonClick(buttonInst.id)
+    }
   }
 
   fun updateSelectedInstance(transform: (RobloxInstance) -> RobloxInstance) {
@@ -1737,11 +2263,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun deleteSelectedInstance() {
     val root = _uiState.value.document.rootServices
-    val targets =
+    val rawTargets =
       _uiState.value.selectedInstanceIds
         .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
         .filter { id -> DataModelTreeOps.findById(root, id)?.isService == false }
         .toSet()
+    val targets = filterOutNestedSelections(root, rawTargets)
     if (targets.isEmpty()) {
       showToast("Cannot delete Roblox services")
       return
@@ -1756,9 +2283,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun copySelectedInstance() {
     val root = _uiState.value.document.rootServices
-    val targets =
+    val rawIds =
       _uiState.value.selectedInstanceIds
         .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+    val topIds = filterOutNestedSelections(root, rawIds)
+    val targets =
+      topIds
         .mapNotNull { DataModelTreeOps.findById(root, it) }
         .filter { !it.isService }
     if (targets.isEmpty()) {
@@ -1772,9 +2302,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun cutSelectedInstance() {
     val root = _uiState.value.document.rootServices
-    val targets =
+    val rawIds =
       _uiState.value.selectedInstanceIds
         .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+    val topIds = filterOutNestedSelections(root, rawIds)
+    val targets =
+      topIds
         .mapNotNull { DataModelTreeOps.findById(root, it) }
         .filter { !it.isService }
     if (targets.isEmpty()) {
@@ -1874,27 +2407,62 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun ungroupSelectedContainer() {
     val root = _uiState.value.document.rootServices
-    val targetId = _uiState.value.selectedInstanceId ?: return
-    val container = DataModelTreeOps.findById(root, targetId) ?: return
-    if (container.isService || (container.className != "Model" && container.className != "Folder")) {
+    val candidateIds =
+      _uiState.value.selectedInstanceIds
+        .ifEmpty { listOfNotNull(_uiState.value.selectedInstanceId).toSet() }
+    val topIds = filterOutNestedSelections(root, candidateIds)
+    val containers =
+      topIds
+        .mapNotNull { DataModelTreeOps.findById(root, it) }
+        .filter { !it.isService && (it.className == "Model" || it.className == "Folder") }
+    if (containers.isEmpty()) {
       showToast("Select a Model or Folder to Ungroup")
       return
     }
-    val parentId = DataModelTreeOps.findParentId(root, targetId) ?: "SVC_Workspace"
-    val promoted = container.children
-    var nextTree = DataModelTreeOps.removeNode(root, targetId)
-    if (promoted.isNotEmpty()) {
-      nextTree = DataModelTreeOps.addChildren(nextTree, parentId, promoted)
+
+    var nextTree = root
+    val promotedIds = mutableListOf<String>()
+    val expandedParents = mutableSetOf<String>()
+    for (container in containers) {
+      val parentId = DataModelTreeOps.findParentId(nextTree, container.id) ?: "SVC_Workspace"
+      expandedParents.add(parentId)
+      val promoted = container.children
+      nextTree = DataModelTreeOps.removeNode(nextTree, container.id)
+      if (promoted.isNotEmpty()) {
+        nextTree = DataModelTreeOps.addChildren(nextTree, parentId, promoted)
+        promotedIds.addAll(promoted.map { it.id })
+      }
     }
-    commitTreeChange(nextTree, "Ungrouped ${container.name} (${promoted.size} children)")
-    val newIds = promoted.map { it.id }
+    val desc =
+      if (containers.size == 1) "Ungrouped ${containers.first().name} (${promotedIds.size} children)"
+      else "Ungrouped ${containers.size} containers (${promotedIds.size} children)"
+    commitTreeChange(nextTree, desc)
+    val fallbackParent = expandedParents.firstOrNull() ?: "SVC_Workspace"
     _uiState.update {
       it.copy(
-        selectedInstanceId = newIds.firstOrNull() ?: parentId,
-        selectedInstanceIds = if (newIds.isNotEmpty()) newIds.toSet() else setOf(parentId),
-        expandedNodeIds = it.expandedNodeIds + parentId,
+        selectedInstanceId = promotedIds.firstOrNull() ?: fallbackParent,
+        selectedInstanceIds = if (promotedIds.isNotEmpty()) promotedIds.toSet() else setOf(fallbackParent),
+        expandedNodeIds = it.expandedNodeIds + expandedParents,
       )
     }
+  }
+
+  private fun filterOutNestedSelections(root: List<RobloxInstance>, rawIds: Set<String>): Set<String> {
+    if (rawIds.size <= 1) return rawIds
+    val kept = linkedSetOf<String>()
+    for (id in rawIds) {
+      var cursor = DataModelTreeOps.findParentId(root, id)
+      var hasSelectedAncestor = false
+      while (cursor != null) {
+        if (cursor in rawIds) {
+          hasSelectedAncestor = true
+          break
+        }
+        cursor = DataModelTreeOps.findParentId(root, cursor)
+      }
+      if (!hasSelectedAncestor) kept.add(id)
+    }
+    return kept
   }
 
   // Solid Modeling (CSG: Union / Intersect / Negate / Separate)
@@ -2238,11 +2806,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
   // Camera controls
   fun orbitCamera(deltaYaw: Float, deltaPitch: Float) {
     _uiState.update { state ->
+      val sens = if (state.isPlaytesting) state.settings.cameraSensitivity.coerceIn(0.2f, 3.0f) else 1f
       state.copy(
         camera =
           state.camera.copy(
-            yawDeg = (state.camera.yawDeg + deltaYaw) % 360f,
-            pitchDeg = (state.camera.pitchDeg + deltaPitch).coerceIn(-80f, 85f),
+            yawDeg = (state.camera.yawDeg + deltaYaw * sens) % 360f,
+            pitchDeg = (state.camera.pitchDeg + deltaPitch * sens).coerceIn(-80f, 85f),
           )
       )
     }
@@ -2250,11 +2819,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
   fun zoomCamera(scaleFactor: Float) {
     _uiState.update { state ->
+      val minDist = if (state.isPlaytesting) 0.5f else 6f
+      val nextDist =
+        if (state.isPlaytesting && state.settings.playtestCameraMode == "LockFirstPerson") 0.5f
+        else (state.camera.distance / scaleFactor).coerceIn(minDist, 260f)
       state.copy(
-        camera =
-          state.camera.copy(
-            distance = (state.camera.distance / scaleFactor).coerceIn(6f, 260f)
-          )
+        camera = state.camera.copy(distance = nextDist)
       )
     }
   }

@@ -33,6 +33,9 @@ object RbxFileCodec {
   fun isBinaryFormat(bytes: ByteArray): Boolean = RbxBinaryCodec.isBinaryFormat(bytes)
 
   fun loadPlace(bytes: ByteArray, fileName: String): LoadResult {
+    if (bytes.isEmpty()) {
+      return LoadResult.Error("$fileName is empty.")
+    }
     return if (isBinaryFormat(bytes)) {
       loadBinary(bytes, fileName)
     } else {
@@ -122,7 +125,7 @@ object RbxFileCodec {
         walkSpeed = wsSpeed,
         jumpPower = wsJump,
       )
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       LoadResult.Error("XML parse failed for $fileName: ${e.message ?: "Malformed XML"}")
     }
   }

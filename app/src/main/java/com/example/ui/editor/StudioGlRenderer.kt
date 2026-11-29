@@ -16,6 +16,7 @@ import com.example.engine.RobloxMaterial
 import com.example.engine.SurfaceType
 import com.example.engine.Vector3
 import com.example.engine.ViewportMath3D
+import com.example.engine.ViewportMath3D.dot
 import com.example.engine.ViewportMath3D.normalized
 import com.example.viewmodel.CameraState
 import java.nio.ByteBuffer
@@ -27,8 +28,13 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
+
+data class GlLightingMeta(
+  val clockTime: Float = 14.5f,
+  val brightness: Float = 3f,
+  val globalShadows: Boolean = true,
+)
 
 data class GlSceneSnapshot(
   val parts: List<RobloxInstance>,
@@ -60,13 +66,48 @@ class StudioGlRenderer(
   private var skyProgram = 0
   private var partProgram = 0
   private var spawnTexId = 0
+  private var instanceVbo = 0
 
-  private lateinit var skyQuadVbo: GlMesh
-  private lateinit var blockMesh: GlMesh
-  private lateinit var sphereMesh: GlMesh
-  private lateinit var cylinderMesh: GlMesh
-  private lateinit var wedgeMesh: GlMesh
-  private lateinit var cornerWedgeMesh: GlMesh
+  // Cached uniform locations (zero glGetUniformLocation calls per frame)
+  private var skyUInvVp = -1
+  private var skyUCamPos = -1
+  private var skyUSunDir = -1
+  private var skyUClock = -1
+
+  private var partUVp = -1
+  private var partUCamPos = -1
+  private var partUSunDir = -1
+  private var partUBrightness = -1
+  private var partUClockTime = -1
+  private var partUIsShadow = -1
+  private var partUSpawnTex = -1
+
+  private var skyQuadVbo: GlMesh? = null
+  private var blockMesh: GlMesh? = null
+  private var sphereMesh: GlMesh? = null
+  private var cylinderMesh: GlMesh? = null
+  private var wedgeMesh: GlMesh? = null
+  private var cornerWedgeMesh: GlMesh? = null
+
+  // Pre-allocated scratch buffers (zero per-frame heap allocations in steady state)
+  private val viewMat = FloatArray(16)
+  private val projMat = FloatArray(16)
+  private val vpMat = FloatArray(16)
+  private val invVp = FloatArray(16)
+  private val rawModelMat = FloatArray(16)
+  private val finalModelMat = FloatArray(16)
+  private val shadowMat = FloatArray(16)
+
+  private var instanceCapacity = 0
+  private var instanceStaging = FloatArray(0)
+  private var instanceBuffer: FloatBuffer? = null
+
+  private val visibleScratch = ArrayList<RobloxInstance>(128)
+  private val transparentScratch = ArrayList<RobloxInstance>(32)
+  private val shadowScratch = ArrayList<RobloxInstance>(128)
+  private val opaqueBuckets = Array(5) { ArrayList<RobloxInstance>(64) }
+  private val shadowBuckets = Array(5) { ArrayList<RobloxInstance>(64) }
+  private val transparentBuckets = Array(5) { ArrayList<RobloxInstance>(16) }
 
   private var fpsFrames = 0
   private var fpsLastTimeNs = System.nanoTime()
@@ -81,12 +122,30 @@ class StudioGlRenderer(
     partProgram = compileProgram(PART_VERT, PART_FRAG)
     spawnTexId = createSpawnDecalTexture()
 
+    skyUInvVp = GLES30.glGetUniformLocation(skyProgram, "uInvVp")
+    skyUCamPos = GLES30.glGetUniformLocation(skyProgram, "uCamPos")
+    skyUSunDir = GLES30.glGetUniformLocation(skyProgram, "uSunDir")
+    skyUClock = GLES30.glGetUniformLocation(skyProgram, "uClockTime")
+
+    partUVp = GLES30.glGetUniformLocation(partProgram, "uVp")
+    partUCamPos = GLES30.glGetUniformLocation(partProgram, "uCamPos")
+    partUSunDir = GLES30.glGetUniformLocation(partProgram, "uSunDir")
+    partUBrightness = GLES30.glGetUniformLocation(partProgram, "uBrightness")
+    partUClockTime = GLES30.glGetUniformLocation(partProgram, "uClockTime")
+    partUIsShadow = GLES30.glGetUniformLocation(partProgram, "uIsShadow")
+    partUSpawnTex = GLES30.glGetUniformLocation(partProgram, "uSpawnTex")
+
+    val vboIds = IntArray(1)
+    GLES30.glGenBuffers(1, vboIds, 0)
+    instanceVbo = vboIds[0]
+    ensureInstanceCapacity(128)
+
     skyQuadVbo = buildSkyQuad()
-    blockMesh = buildBlockMesh()
-    sphereMesh = buildSphereMesh(18, 26)
-    cylinderMesh = buildCylinderMeshX(26)
-    wedgeMesh = buildWedgeMesh()
-    cornerWedgeMesh = buildCornerWedgeMesh()
+    blockMesh = buildBlockMesh(instanceVbo)
+    sphereMesh = buildSphereMesh(18, 26, instanceVbo)
+    cylinderMesh = buildCylinderMeshX(26, instanceVbo)
+    wedgeMesh = buildWedgeMesh(instanceVbo)
+    cornerWedgeMesh = buildCornerWedgeMesh(instanceVbo)
   }
 
   override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -96,140 +155,128 @@ class StudioGlRenderer(
   }
 
   override fun onDrawFrame(gl: GL10?) {
+    val prog = partProgram
+    if (prog == 0 || skyProgram == 0) return
+
     val snap = sceneSnapshot
     GLES30.glClearColor(0.14f, 0.22f, 0.36f, 1f)
     GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-    val viewMat = ViewportMath3D.computeViewMatrix(snap.camera)
-    val projMat = ViewportMath3D.computeProjectionMatrix(widthPx.toFloat(), heightPx.toFloat(), 70f)
-    val vpMat = FloatArray(16)
+    ViewportMath3D.computeViewMatrixInto(snap.camera, viewMat)
+    ViewportMath3D.computeProjectionMatrixInto(widthPx.toFloat(), heightPx.toFloat(), 70f, projMat)
     Matrix.multiplyMM(vpMat, 0, projMat, 0, viewMat, 0)
-    val invVp = FloatArray(16)
     Matrix.invertM(invVp, 0, vpMat, 0)
 
     val eye = ViewportMath3D.computeCameraEye(snap.camera)
+    val lookTarget = snap.camera.target + snap.camera.shoulderOffset
+    val camForward = (lookTarget - eye).normalized()
     val sunDir = computeSunDirection(snap.clockTime)
 
     // 1. Skybox Gradient + Sun Disc Pass
     drawSky(invVp, eye, sunDir, snap.clockTime)
 
-    // 2. Prepare Part Shader
-    GLES30.glUseProgram(partProgram)
-    val uMvp = GLES30.glGetUniformLocation(partProgram, "uMvp")
-    val uModel = GLES30.glGetUniformLocation(partProgram, "uModel")
-    val uSize = GLES30.glGetUniformLocation(partProgram, "uSize")
-    val uColor = GLES30.glGetUniformLocation(partProgram, "uColor")
-    val uAlpha = GLES30.glGetUniformLocation(partProgram, "uAlpha")
-    val uReflectance = GLES30.glGetUniformLocation(partProgram, "uReflectance")
-    val uMaterialCode = GLES30.glGetUniformLocation(partProgram, "uMaterialCode")
-    val uSurfacesYFB = GLES30.glGetUniformLocation(partProgram, "uSurfacesYFB")
-    val uSurfacesBLR = GLES30.glGetUniformLocation(partProgram, "uSurfacesBLR")
-    val uFlags = GLES30.glGetUniformLocation(partProgram, "uFlags")
-    val uCamPos = GLES30.glGetUniformLocation(partProgram, "uCamPos")
-    val uSunDir = GLES30.glGetUniformLocation(partProgram, "uSunDir")
-    val uBrightness = GLES30.glGetUniformLocation(partProgram, "uBrightness")
-    val uClockTime = GLES30.glGetUniformLocation(partProgram, "uClockTime")
-    val uIsShadow = GLES30.glGetUniformLocation(partProgram, "uIsShadow")
-    val uSpawnTex = GLES30.glGetUniformLocation(partProgram, "uSpawnTex")
-
-    GLES30.glUniform3f(uCamPos, eye.x, eye.y, eye.z)
-    GLES30.glUniform3f(uSunDir, sunDir.x, sunDir.y, sunDir.z)
-    GLES30.glUniform1f(uBrightness, (snap.brightness / 3f).coerceIn(0.35f, 2.2f))
-    GLES30.glUniform1f(uClockTime, snap.clockTime)
+    // 2. Prepare Instanced Part Shader
+    GLES30.glUseProgram(prog)
+    GLES30.glUniformMatrix4fv(partUVp, 1, false, vpMat, 0)
+    GLES30.glUniform3f(partUCamPos, eye.x, eye.y, eye.z)
+    GLES30.glUniform3f(partUSunDir, sunDir.x, sunDir.y, sunDir.z)
+    GLES30.glUniform1f(partUBrightness, (snap.brightness / 3f).coerceIn(0.35f, 2.2f))
+    GLES30.glUniform1f(partUClockTime, snap.clockTime)
 
     GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, spawnTexId)
-    GLES30.glUniform1i(uSpawnTex, 0)
+    GLES30.glUniform1i(partUSpawnTex, 0)
 
-    val visibleParts = snap.parts.filter { it.transparency < 0.99f }
-    val opaqueParts = visibleParts.filter { it.transparency <= 0.01f }
-    val transparentParts =
-      visibleParts
-        .filter { it.transparency > 0.01f }
-        .sortedByDescending { (it.position - eye).magnitude() }
-
-    // 2a. Opaque Pass
-    GLES30.glDisable(GLES30.GL_BLEND)
-    GLES30.glDepthMask(true)
-    GLES30.glUniform1i(uIsShadow, 0)
-
-    for (part in opaqueParts) {
-      drawSinglePart(
-        part = part,
-        vpMat = vpMat,
-        uMvp = uMvp,
-        uModel = uModel,
-        uSize = uSize,
-        uColor = uColor,
-        uAlpha = uAlpha,
-        uReflectance = uReflectance,
-        uMaterialCode = uMaterialCode,
-        uSurfacesYFB = uSurfacesYFB,
-        uSurfacesBLR = uSurfacesBLR,
-        uFlags = uFlags,
-        shadowMatrix = null,
-      )
+    // Frustum/distance culling + bucket classification
+    visibleScratch.clear()
+    transparentScratch.clear()
+    for (b in 0..4) {
+      opaqueBuckets[b].clear()
+      shadowBuckets[b].clear()
+      transparentBuckets[b].clear()
     }
 
-    // 2b. Ground Shadows Pass (when View -> Shadows && Lighting.GlobalShadows)
+    val parts = snap.parts
+    for (i in parts.indices) {
+      val part = parts[i]
+      if (part.transparency >= 0.99f) continue
+
+      val toPart = part.position - eye
+      val halfDiag = part.size.magnitude() * 0.55f
+      val dist = toPart.magnitude()
+      if (dist - halfDiag > 2400f) continue
+      if (toPart.dot(camForward) + halfDiag < -2f) continue
+
+      visibleScratch.add(part)
+      val meshIdx = meshBucketIndex(part)
+      if (part.transparency <= 0.01f) {
+        opaqueBuckets[meshIdx].add(part)
+      } else {
+        transparentScratch.add(part)
+      }
+    }
+
+    // 2a. Opaque Instanced Pass (1 glDrawElementsInstanced per mesh type)
+    GLES30.glDisable(GLES30.GL_BLEND)
+    GLES30.glDepthMask(true)
+    GLES30.glUniform1i(partUIsShadow, 0)
+    for (b in 0..4) {
+      val batch = opaqueBuckets[b]
+      if (batch.isNotEmpty()) {
+        drawInstancedBatch(meshForBucket(b), batch, shadowMatrix = null)
+      }
+    }
+
+    // 2b. Ground Shadows Instanced Pass (when View -> Shadows && Lighting.GlobalShadows)
     if (snap.showShadows && snap.globalShadows && sunDir.y > 0.08f) {
-      val shadowMat = computeGroundShadowMatrix(sunDir, groundY = 0.03f)
+      computeGroundShadowMatrixInto(sunDir, groundY = 0.03f, out = shadowMat)
+      shadowScratch.clear()
+      for (i in visibleScratch.indices) {
+        val part = visibleScratch[i]
+        if (!part.castShadow) continue
+        if (part.name == "Baseplate" || part.size.x > 400f) continue
+        if (part.position.y + part.size.y * 0.5f <= 0.05f) continue
+        shadowBuckets[meshBucketIndex(part)].add(part)
+      }
+
       GLES30.glEnable(GLES30.GL_BLEND)
       GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
       GLES30.glDepthMask(false)
       GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
       GLES30.glPolygonOffset(-1f, -2f)
-      GLES30.glUniform1i(uIsShadow, 1)
-
-      for (part in visibleParts) {
-        if (!part.castShadow) continue
-        if (part.name == "Baseplate" || part.size.x > 400f) continue
-        if (part.position.y + part.size.y * 0.5f <= 0.05f) continue
-        drawSinglePart(
-          part = part,
-          vpMat = vpMat,
-          uMvp = uMvp,
-          uModel = uModel,
-          uSize = uSize,
-          uColor = uColor,
-          uAlpha = uAlpha,
-          uReflectance = uReflectance,
-          uMaterialCode = uMaterialCode,
-          uSurfacesYFB = uSurfacesYFB,
-          uSurfacesBLR = uSurfacesBLR,
-          uFlags = uFlags,
-          shadowMatrix = shadowMat,
-        )
+      GLES30.glUniform1i(partUIsShadow, 1)
+      for (b in 0..4) {
+        val batch = shadowBuckets[b]
+        if (batch.isNotEmpty()) {
+          drawInstancedBatch(meshForBucket(b), batch, shadowMatrix = shadowMat)
+        }
       }
       GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
     }
 
-    // 2c. Transparent Pass (Glass, ForceField, NegateOperation, etc.)
-    if (transparentParts.isNotEmpty()) {
+    // 2c. Transparent Pass (back-to-front sorted by mesh/run)
+    if (transparentScratch.isNotEmpty()) {
+      transparentScratch.sortByDescending { (it.position - eye).magnitude() }
       GLES30.glEnable(GLES30.GL_BLEND)
       GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
       GLES30.glDepthMask(false)
-      GLES30.glUniform1i(uIsShadow, 0)
-      for (part in transparentParts) {
-        drawSinglePart(
-          part = part,
-          vpMat = vpMat,
-          uMvp = uMvp,
-          uModel = uModel,
-          uSize = uSize,
-          uColor = uColor,
-          uAlpha = uAlpha,
-          uReflectance = uReflectance,
-          uMaterialCode = uMaterialCode,
-          uSurfacesYFB = uSurfacesYFB,
-          uSurfacesBLR = uSurfacesBLR,
-          uFlags = uFlags,
-          shadowMatrix = null,
-        )
+      GLES30.glUniform1i(partUIsShadow, 0)
+      // Preserve back-to-front ordering by grouping contiguous runs of the same mesh type
+      var idx = 0
+      while (idx < transparentScratch.size) {
+        val runBucket = meshBucketIndex(transparentScratch[idx])
+        val runList = transparentBuckets[runBucket]
+        runList.clear()
+        while (idx < transparentScratch.size && meshBucketIndex(transparentScratch[idx]) == runBucket) {
+          runList.add(transparentScratch[idx])
+          idx++
+        }
+        drawInstancedBatch(meshForBucket(runBucket), runList, shadowMatrix = null)
       }
-      GLES30.glDepthMask(true)
-      GLES30.glDisable(GLES30.GL_BLEND)
     }
+
+    GLES30.glDepthMask(true)
+    GLES30.glDisable(GLES30.GL_BLEND)
 
     // Measure FPS
     fpsFrames++
@@ -243,103 +290,183 @@ class StudioGlRenderer(
     }
   }
 
+  fun release() {
+    val progs = intArrayOf(skyProgram, partProgram)
+    for (p in progs) {
+      if (p != 0) GLES30.glDeleteProgram(p)
+    }
+    skyProgram = 0
+    partProgram = 0
+
+    if (spawnTexId != 0) {
+      GLES30.glDeleteTextures(1, intArrayOf(spawnTexId), 0)
+      spawnTexId = 0
+    }
+    if (instanceVbo != 0) {
+      GLES30.glDeleteBuffers(1, intArrayOf(instanceVbo), 0)
+      instanceVbo = 0
+    }
+
+    skyQuadVbo?.release(); skyQuadVbo = null
+    blockMesh?.release(); blockMesh = null
+    sphereMesh?.release(); sphereMesh = null
+    cylinderMesh?.release(); cylinderMesh = null
+    wedgeMesh?.release(); wedgeMesh = null
+    cornerWedgeMesh?.release(); cornerWedgeMesh = null
+  }
+
   private fun drawSky(invVp: FloatArray, eye: Vector3, sunDir: Vector3, clockTime: Float) {
+    val mesh = skyQuadVbo ?: return
     GLES30.glDisable(GLES30.GL_DEPTH_TEST)
     GLES30.glDepthMask(false)
     GLES30.glUseProgram(skyProgram)
-    val uInvVp = GLES30.glGetUniformLocation(skyProgram, "uInvVp")
-    val uCamPos = GLES30.glGetUniformLocation(skyProgram, "uCamPos")
-    val uSunDir = GLES30.glGetUniformLocation(skyProgram, "uSunDir")
-    val uClock = GLES30.glGetUniformLocation(skyProgram, "uClockTime")
-    GLES30.glUniformMatrix4fv(uInvVp, 1, false, invVp, 0)
-    GLES30.glUniform3f(uCamPos, eye.x, eye.y, eye.z)
-    GLES30.glUniform3f(uSunDir, sunDir.x, sunDir.y, sunDir.z)
-    GLES30.glUniform1f(uClock, clockTime)
-    skyQuadVbo.draw()
+    GLES30.glUniformMatrix4fv(skyUInvVp, 1, false, invVp, 0)
+    GLES30.glUniform3f(skyUCamPos, eye.x, eye.y, eye.z)
+    GLES30.glUniform3f(skyUSunDir, sunDir.x, sunDir.y, sunDir.z)
+    GLES30.glUniform1f(skyUClock, clockTime)
+    mesh.drawSingle()
     GLES30.glDepthMask(true)
     GLES30.glEnable(GLES30.GL_DEPTH_TEST)
   }
 
-  private fun drawSinglePart(
-    part: RobloxInstance,
-    vpMat: FloatArray,
-    uMvp: Int,
-    uModel: Int,
-    uSize: Int,
-    uColor: Int,
-    uAlpha: Int,
-    uReflectance: Int,
-    uMaterialCode: Int,
-    uSurfacesYFB: Int,
-    uSurfacesBLR: Int,
-    uFlags: Int,
+  private fun drawInstancedBatch(
+    mesh: GlMesh?,
+    parts: List<RobloxInstance>,
     shadowMatrix: FloatArray?,
   ) {
-    val rawModel = ViewportMath3D.partModelMatrix(part.position, part.orientation, part.size)
-    val modelMat =
-      if (shadowMatrix != null) {
-        FloatArray(16).also { Matrix.multiplyMM(it, 0, shadowMatrix, 0, rawModel, 0) }
-      } else {
-        rawModel
-      }
-    val mvpMat = FloatArray(16)
-    Matrix.multiplyMM(mvpMat, 0, vpMat, 0, modelMat, 0)
+    if (mesh == null || parts.isEmpty() || instanceVbo == 0) return
+    val count = parts.size
+    ensureInstanceCapacity(count)
 
-    GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
-    GLES30.glUniformMatrix4fv(uModel, 1, false, modelMat, 0)
-    GLES30.glUniform3f(uSize, part.size.x, part.size.y, part.size.z)
-    GLES30.glUniform3f(uColor, part.color.r, part.color.g, part.color.b)
-    GLES30.glUniform1f(uAlpha, (1f - part.transparency).coerceIn(0.02f, 1f))
-    GLES30.glUniform1f(uReflectance, part.reflectance.coerceIn(0f, 1f))
-    GLES30.glUniform1i(uMaterialCode, materialCode(part.material))
-    GLES30.glUniform3i(uSurfacesYFB, surfaceCode(part.topSurface), surfaceCode(part.bottomSurface), surfaceCode(part.frontSurface))
-    GLES30.glUniform3i(uSurfacesBLR, surfaceCode(part.backSurface), surfaceCode(part.leftSurface), surfaceCode(part.rightSurface))
+    val staging = instanceStaging
+    var off = 0
+    for (i in 0 until count) {
+      val part = parts[i]
+      ViewportMath3D.partModelMatrixInto(rawModelMat, part.position, part.orientation, part.size)
+      val modelArr =
+        if (shadowMatrix != null) {
+          Matrix.multiplyMM(finalModelMat, 0, shadowMatrix, 0, rawModelMat, 0)
+          finalModelMat
+        } else {
+          rawModelMat
+        }
 
-    val hasTextureGrid = part.children.any { it.className == "Texture" } || (part.name == "Baseplate" && part.size.x >= 500f && part.topSurface != SurfaceType.Studs)
-    val hasSpawnDecal = part.className == "SpawnLocation" || part.children.any { it.className == "Decal" && (it.attributes["Texture"] ?: "").contains("SpawnLocation", true) }
-    val isTruss = part.className == "TrussPart"
-    GLES30.glUniform3i(
-      uFlags,
-      if (hasTextureGrid) 1 else 0,
-      if (hasSpawnDecal) 1 else 0,
-      if (isTruss) 1 else 0,
-    )
+      // mat4 iModel (16 floats)
+      System.arraycopy(modelArr, 0, staging, off, 16)
+      off += 16
 
-    val mesh =
-      when {
-        part.className == "WedgePart" || (part.className == "Part" && part.shape == PartType.Wedge) -> wedgeMesh
-        part.className == "CornerWedgePart" || (part.className == "Part" && part.shape == PartType.CornerWedge) -> cornerWedgeMesh
-        part.className == "Part" && part.shape == PartType.Ball -> sphereMesh
-        part.className == "Part" && part.shape == PartType.Cylinder -> cylinderMesh
-        else -> blockMesh
-      }
-    mesh.draw()
+      // vec4 iSizeAlpha
+      staging[off++] = part.size.x
+      staging[off++] = part.size.y
+      staging[off++] = part.size.z
+      staging[off++] = (1f - part.transparency).coerceIn(0.02f, 1f)
+
+      // vec4 iColorRefl
+      staging[off++] = part.color.r
+      staging[off++] = part.color.g
+      staging[off++] = part.color.b
+      staging[off++] = part.reflectance.coerceIn(0f, 1f)
+
+      // vec4 iMatSurf1
+      staging[off++] = materialCode(part.material).toFloat()
+      staging[off++] = surfaceCode(part.topSurface).toFloat()
+      staging[off++] = surfaceCode(part.bottomSurface).toFloat()
+      staging[off++] = surfaceCode(part.frontSurface).toFloat()
+
+      // vec4 iSurf2Flags
+      val gridTex = part.children.firstOrNull { it.className == "Texture" && it.transparency < 0.99f }
+      val hasSpawnDecal =
+        part.className == "SpawnLocation" ||
+          part.children.any { it.className == "Decal" && (it.attributes["Texture"] ?: "").contains("SpawnLocation", true) }
+      val isTruss = part.className == "TrussPart"
+      val gridFace = normalIdFromFaceName(gridTex?.attributes?.get("Face"))
+      val packedFlags =
+        (if (hasSpawnDecal) 1 else 0) +
+          (if (isTruss) 2 else 0) +
+          (gridFace shl 2)
+
+      staging[off++] = surfaceCode(part.backSurface).toFloat()
+      staging[off++] = surfaceCode(part.leftSurface).toFloat()
+      staging[off++] = surfaceCode(part.rightSurface).toFloat()
+      staging[off++] = packedFlags.toFloat()
+
+      // vec4 iTexParams: (gridIntensity, tileU, tileV, reserved)
+      val gridIntensity =
+        if (gridTex != null) ((1f - gridTex.transparency) * 2.5f).coerceIn(0.05f, 1.5f) else 0f
+      val tileU = gridTex?.attributes?.get("StudsPerTileU")?.toFloatOrNull()?.coerceIn(0.25f, 64f) ?: 8f
+      val tileV = gridTex?.attributes?.get("StudsPerTileV")?.toFloatOrNull()?.coerceIn(0.25f, 64f) ?: 8f
+      staging[off++] = gridIntensity
+      staging[off++] = tileU
+      staging[off++] = tileV
+      staging[off++] = 0f
+    }
+
+    val buf = instanceBuffer ?: return
+    val floatCount = count * INSTANCE_STRIDE_FLOATS
+    buf.clear()
+    buf.put(staging, 0, floatCount)
+    buf.position(0)
+
+    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, instanceVbo)
+    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, floatCount * 4, buf, GLES30.GL_STREAM_DRAW)
+    mesh.drawInstanced(count)
   }
 
+  private fun ensureInstanceCapacity(requiredInstances: Int) {
+    if (requiredInstances <= instanceCapacity && instanceBuffer != null) return
+    val nextCap = max(requiredInstances, max(128, instanceCapacity * 2))
+    val totalFloats = nextCap * INSTANCE_STRIDE_FLOATS
+    instanceCapacity = nextCap
+    instanceStaging = FloatArray(totalFloats)
+    instanceBuffer =
+      ByteBuffer.allocateDirect(totalFloats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+  }
+
+  private fun meshBucketIndex(part: RobloxInstance): Int =
+    when {
+      part.className == "WedgePart" || (part.className == "Part" && part.shape == PartType.Wedge) -> 1
+      part.className == "CornerWedgePart" || (part.className == "Part" && part.shape == PartType.CornerWedge) -> 2
+      part.className == "Part" && part.shape == PartType.Ball -> 3
+      part.className == "Part" && part.shape == PartType.Cylinder -> 4
+      else -> 0
+    }
+
+  private fun meshForBucket(bucket: Int): GlMesh? =
+    when (bucket) {
+      1 -> wedgeMesh
+      2 -> cornerWedgeMesh
+      3 -> sphereMesh
+      4 -> cylinderMesh
+      else -> blockMesh
+    }
+
+  private fun normalIdFromFaceName(face: String?): Int =
+    when (face?.lowercase()) {
+      "right" -> 0
+      "top", null, "" -> 1
+      "back" -> 2
+      "left" -> 3
+      "bottom" -> 4
+      "front" -> 5
+      else -> 1
+    }
+
   private fun computeSunDirection(clockTime: Float): Vector3 {
-    // 6:00 sunrise -> 12:00 zenith -> 18:00 sunset
     val angle = ((clockTime - 6f) / 24f) * (2f * PI.toFloat())
     val y = sin(angle).coerceAtLeast(0.18f)
     val xz = cos(angle)
     return Vector3(xz * 0.72f, y, 0.45f).normalized()
   }
 
-  private fun computeGroundShadowMatrix(sunDir: Vector3, groundY: Float): FloatArray {
-    // Planar projection onto y = groundY along light direction L = sunDir
+  private fun computeGroundShadowMatrixInto(sunDir: Vector3, groundY: Float, out: FloatArray) {
     val d = sunDir.y.coerceAtLeast(0.15f)
     val lx = sunDir.x
     val ly = sunDir.y
     val lz = sunDir.z
-    // Column-major planar shadow matrix for plane y - groundY = 0
-    return floatArrayOf(
-      ly, 0f, 0f, 0f,
-      -lx, 0f, -lz, 0f,
-      0f, 0f, ly, 0f,
-      lx * groundY, ly * groundY, lz * groundY, ly,
-    ).also { m ->
-      // Normalize by ly (= d)
-      for (i in m.indices) m[i] /= d
-    }
+    out[0] = ly / d; out[1] = 0f; out[2] = 0f; out[3] = 0f
+    out[4] = -lx / d; out[5] = 0f; out[6] = -lz / d; out[7] = 0f
+    out[8] = 0f; out[9] = 0f; out[10] = ly / d; out[11] = 0f
+    out[12] = (lx * groundY) / d; out[13] = (ly * groundY) / d; out[14] = (lz * groundY) / d; out[15] = ly / d
   }
 
   private fun materialCode(mat: RobloxMaterial): Int =
@@ -360,7 +487,7 @@ class StudioGlRenderer(
       RobloxMaterial.CorrodedMetal, RobloxMaterial.Rust -> 14
       RobloxMaterial.ForceField -> 15
       RobloxMaterial.Snow -> 16
-      else -> 0 // Plastic / matte
+      else -> 0
     }
 
   private fun surfaceCode(surface: SurfaceType): Int =
@@ -417,7 +544,6 @@ class StudioGlRenderer(
   }
 
   private fun buildSkyQuad(): GlMesh {
-    // 2 triangles covering NDC [-1, 1]
     val verts =
       floatArrayOf(
         -1f, -1f, 0f, 0f, 0f, 1f, 0f, 0f,
@@ -426,50 +552,34 @@ class StudioGlRenderer(
         -1f, 1f, 0f, 0f, 0f, 1f, 0f, 1f,
       )
     val indices = shortArrayOf(0, 1, 2, 0, 2, 3)
-    return GlMesh.create(verts, indices)
+    return GlMesh.create(verts, indices, instanceVbo = 0)
   }
 
-  private fun buildBlockMesh(): GlMesh {
-    // Unit cube [-0.5, +0.5]^3, 8 floats/vert: pos(3), normal(3), uv(2)
+  private fun buildBlockMesh(instVbo: Int): GlMesh {
     val v = ArrayList<Float>(24 * 8)
     val idx = ArrayList<Short>(36)
-    fun addFace(
-      p0: Vector3,
-      p1: Vector3,
-      p2: Vector3,
-      p3: Vector3,
-      n: Vector3,
-    ) {
+    fun addFace(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, n: Vector3) {
       val base = (v.size / 8).toShort()
       fun put(p: Vector3, u: Float, w: Float) {
         v.add(p.x); v.add(p.y); v.add(p.z)
         v.add(n.x); v.add(n.y); v.add(n.z)
         v.add(u); v.add(w)
       }
-      put(p0, 0f, 0f)
-      put(p1, 1f, 0f)
-      put(p2, 1f, 1f)
-      put(p3, 0f, 1f)
+      put(p0, 0f, 0f); put(p1, 1f, 0f); put(p2, 1f, 1f); put(p3, 0f, 1f)
       idx.add(base); idx.add((base + 1).toShort()); idx.add((base + 2).toShort())
       idx.add(base); idx.add((base + 2).toShort()); idx.add((base + 3).toShort())
     }
     val h = 0.5f
-    // +Y Top
     addFace(Vector3(-h, h, h), Vector3(h, h, h), Vector3(h, h, -h), Vector3(-h, h, -h), Vector3(0f, 1f, 0f))
-    // -Y Bottom
     addFace(Vector3(-h, -h, -h), Vector3(h, -h, -h), Vector3(h, -h, h), Vector3(-h, -h, h), Vector3(0f, -1f, 0f))
-    // +Z Front
     addFace(Vector3(-h, -h, h), Vector3(h, -h, h), Vector3(h, h, h), Vector3(-h, h, h), Vector3(0f, 0f, 1f))
-    // -Z Back
     addFace(Vector3(h, -h, -h), Vector3(-h, -h, -h), Vector3(-h, h, -h), Vector3(h, h, -h), Vector3(0f, 0f, -1f))
-    // +X Right
     addFace(Vector3(h, -h, h), Vector3(h, -h, -h), Vector3(h, h, -h), Vector3(h, h, h), Vector3(1f, 0f, 0f))
-    // -X Left
     addFace(Vector3(-h, -h, -h), Vector3(-h, -h, h), Vector3(-h, h, h), Vector3(-h, h, -h), Vector3(-1f, 0f, 0f))
-    return GlMesh.create(v.toFloatArray(), idx.toShortArray())
+    return GlMesh.create(v.toFloatArray(), idx.toShortArray(), instVbo)
   }
 
-  private fun buildWedgeMesh(): GlMesh {
+  private fun buildWedgeMesh(instVbo: Int): GlMesh {
     val v = ArrayList<Float>()
     val idx = ArrayList<Short>()
     fun addTri(a: Vector3, b: Vector3, c: Vector3, n: Vector3) {
@@ -490,21 +600,16 @@ class StudioGlRenderer(
       idx.add(base); idx.add((base + 2).toShort()); idx.add((base + 3).toShort())
     }
     val h = 0.5f
-    // Bottom -Y
     addQuad(Vector3(-h, -h, -h), Vector3(h, -h, -h), Vector3(h, -h, h), Vector3(-h, -h, h), Vector3(0f, -1f, 0f))
-    // Back vertical +Z
     addQuad(Vector3(-h, -h, h), Vector3(h, -h, h), Vector3(h, h, h), Vector3(-h, h, h), Vector3(0f, 0f, 1f))
-    // Slope from -Z bottom to +Z top
     val slopeN = Vector3(0f, 0.7071f, -0.7071f)
     addQuad(Vector3(h, -h, -h), Vector3(-h, -h, -h), Vector3(-h, h, h), Vector3(h, h, h), slopeN)
-    // Left -X tri
     addTri(Vector3(-h, -h, -h), Vector3(-h, -h, h), Vector3(-h, h, h), Vector3(-1f, 0f, 0f))
-    // Right +X tri
     addTri(Vector3(h, -h, h), Vector3(h, -h, -h), Vector3(h, h, h), Vector3(1f, 0f, 0f))
-    return GlMesh.create(v.toFloatArray(), idx.toShortArray())
+    return GlMesh.create(v.toFloatArray(), idx.toShortArray(), instVbo)
   }
 
-  private fun buildCornerWedgeMesh(): GlMesh {
+  private fun buildCornerWedgeMesh(instVbo: Int): GlMesh {
     val v = ArrayList<Float>()
     val idx = ArrayList<Short>()
     fun addTri(a: Vector3, b: Vector3, c: Vector3) {
@@ -529,18 +634,16 @@ class StudioGlRenderer(
     val b1 = Vector3(h, -h, -h)
     val b2 = Vector3(h, -h, h)
     val b3 = Vector3(-h, -h, h)
-    // Bottom
     addTri(b0, b1, b2)
     addTri(b0, b2, b3)
-    // Sides up to apex
     addTri(b0, b3, apex)
     addTri(b3, b2, apex)
     addTri(b2, b1, apex)
     addTri(b1, b0, apex)
-    return GlMesh.create(v.toFloatArray(), idx.toShortArray())
+    return GlMesh.create(v.toFloatArray(), idx.toShortArray(), instVbo)
   }
 
-  private fun buildSphereMesh(stacks: Int, slices: Int): GlMesh {
+  private fun buildSphereMesh(stacks: Int, slices: Int, instVbo: Int): GlMesh {
     val v = ArrayList<Float>()
     val idx = ArrayList<Short>()
     for (i in 0..stacks) {
@@ -568,11 +671,10 @@ class StudioGlRenderer(
         idx.add(b); idx.add(d); idx.add(c)
       }
     }
-    return GlMesh.create(v.toFloatArray(), idx.toShortArray())
+    return GlMesh.create(v.toFloatArray(), idx.toShortArray(), instVbo)
   }
 
-  private fun buildCylinderMeshX(segments: Int): GlMesh {
-    // Roblox Cylinder axis runs along local X [-0.5, +0.5]
+  private fun buildCylinderMeshX(segments: Int, instVbo: Int): GlMesh {
     val v = ArrayList<Float>()
     val idx = ArrayList<Short>()
     fun put(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float, u: Float, w: Float) {
@@ -597,7 +699,6 @@ class StudioGlRenderer(
       idx.add(b0); idx.add(b2); idx.add(b1)
       idx.add(b2); idx.add(b3); idx.add(b1)
     }
-    // +X Cap
     val rightCenter = (v.size / 8).toShort()
     put(0.5f, 0f, 0f, 1f, 0f, 0f, 0.5f, 0.5f)
     for (i in 0..segments) {
@@ -611,7 +712,6 @@ class StudioGlRenderer(
       idx.add((rightCenter + 1 + i).toShort())
       idx.add((rightCenter + 1 + i + 1).toShort())
     }
-    // -X Cap
     val leftCenter = (v.size / 8).toShort()
     put(-0.5f, 0f, 0f, -1f, 0f, 0f, 0.5f, 0.5f)
     for (i in 0..segments) {
@@ -625,7 +725,7 @@ class StudioGlRenderer(
       idx.add((leftCenter + 1 + i + 1).toShort())
       idx.add((leftCenter + 1 + i).toShort())
     }
-    return GlMesh.create(v.toFloatArray(), idx.toShortArray())
+    return GlMesh.create(v.toFloatArray(), idx.toShortArray(), instVbo)
   }
 
   private fun compileProgram(vertSrc: String, fragSrc: String): Int {
@@ -635,6 +735,8 @@ class StudioGlRenderer(
     GLES30.glAttachShader(prog, vs)
     GLES30.glAttachShader(prog, fs)
     GLES30.glLinkProgram(prog)
+    GLES30.glDeleteShader(vs)
+    GLES30.glDeleteShader(fs)
     return prog
   }
 
@@ -646,25 +748,30 @@ class StudioGlRenderer(
   }
 
   private class GlMesh(
+    private val vao: Int,
     private val vbo: Int,
     private val ibo: Int,
     private val indexCount: Int,
   ) {
-    fun draw() {
-      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
-      GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
-      val stride = 8 * 4
-      GLES30.glEnableVertexAttribArray(0)
-      GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
-      GLES30.glEnableVertexAttribArray(1)
-      GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
-      GLES30.glEnableVertexAttribArray(2)
-      GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 6 * 4)
+    fun drawSingle() {
+      GLES30.glBindVertexArray(vao)
       GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+      GLES30.glBindVertexArray(0)
+    }
+
+    fun drawInstanced(instanceCount: Int) {
+      GLES30.glBindVertexArray(vao)
+      GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0, instanceCount)
+      GLES30.glBindVertexArray(0)
+    }
+
+    fun release() {
+      GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
+      GLES30.glDeleteBuffers(2, intArrayOf(vbo, ibo), 0)
     }
 
     companion object {
-      fun create(verts: FloatArray, indices: ShortArray): GlMesh {
+      fun create(verts: FloatArray, indices: ShortArray, instanceVbo: Int): GlMesh {
         val vb: FloatBuffer =
           ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
             put(verts); position(0)
@@ -673,39 +780,93 @@ class StudioGlRenderer(
           ByteBuffer.allocateDirect(indices.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer().apply {
             put(indices); position(0)
           }
+        val vaos = IntArray(1)
         val bufs = IntArray(2)
+        GLES30.glGenVertexArrays(1, vaos, 0)
         GLES30.glGenBuffers(2, bufs, 0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, bufs[0])
+
+        val vao = vaos[0]
+        val vbo = bufs[0]
+        val ibo = bufs[1]
+
+        GLES30.glBindVertexArray(vao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, verts.size * 4, vb, GLES30.GL_STATIC_DRAW)
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, bufs[1])
+
+        val stride = 8 * 4
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 3 * 4)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, stride, 6 * 4)
+
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, ib, GLES30.GL_STATIC_DRAW)
-        return GlMesh(bufs[0], bufs[1], indices.size)
+
+        if (instanceVbo != 0) {
+          GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, instanceVbo)
+          val instStride = INSTANCE_STRIDE_BYTES
+          for (loc in 3..11) {
+            val byteOffset = (loc - 3) * 16
+            GLES30.glEnableVertexAttribArray(loc)
+            GLES30.glVertexAttribPointer(loc, 4, GLES30.GL_FLOAT, false, instStride, byteOffset)
+            GLES30.glVertexAttribDivisor(loc, 1)
+          }
+        }
+
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        return GlMesh(vao, vbo, ibo, indices.size)
       }
     }
   }
 
   companion object {
+    private const val INSTANCE_STRIDE_FLOATS = 36
+    private const val INSTANCE_STRIDE_BYTES = INSTANCE_STRIDE_FLOATS * 4
+
+    fun prepareScenePartsAndLighting(
+      services: List<RobloxInstance>,
+      hiddenPartIds: Set<String> = emptySet(),
+    ): Pair<List<RobloxInstance>, GlLightingMeta> {
+      val lighting = DataModelTreeOps.findService(services, "Lighting")
+      val meta =
+        GlLightingMeta(
+          clockTime = lighting?.attributes?.get("ClockTime")?.toFloatOrNull() ?: 14.5f,
+          brightness = lighting?.attributes?.get("Brightness")?.toFloatOrNull() ?: 3f,
+          globalShadows = lighting?.attributes?.get("GlobalShadows")?.toBooleanStrictOrNull() ?: true,
+        )
+      val expandedParts =
+        DataModelTreeOps.collectAllParts(services)
+          .filterNot { it.id in hiddenPartIds }
+          .flatMap { part -> CsgGeometryOps.expandForRender(part) }
+      return expandedParts to meta
+    }
+
+    fun buildSnapshot(
+      expandedParts: List<RobloxInstance>,
+      lightingMeta: GlLightingMeta,
+      camera: CameraState,
+      showShadows: Boolean,
+    ): GlSceneSnapshot =
+      GlSceneSnapshot(
+        parts = expandedParts,
+        camera = camera,
+        showShadows = showShadows,
+        clockTime = lightingMeta.clockTime,
+        brightness = lightingMeta.brightness,
+        globalShadows = lightingMeta.globalShadows,
+      )
+
     fun buildSnapshot(
       services: List<RobloxInstance>,
       camera: CameraState,
       showShadows: Boolean,
+      hiddenPartIds: Set<String> = emptySet(),
     ): GlSceneSnapshot {
-      val lighting = DataModelTreeOps.findService(services, "Lighting")
-      val clock = lighting?.attributes?.get("ClockTime")?.toFloatOrNull() ?: 14.5f
-      val brightness = lighting?.attributes?.get("Brightness")?.toFloatOrNull() ?: 3f
-      val globalShadows = lighting?.attributes?.get("GlobalShadows")?.toBooleanStrictOrNull() ?: true
-      val expandedParts =
-        DataModelTreeOps.collectAllParts(services).flatMap { part ->
-          CsgGeometryOps.expandForRender(part)
-        }
-      return GlSceneSnapshot(
-        parts = expandedParts,
-        camera = camera,
-        showShadows = showShadows,
-        clockTime = clock,
-        brightness = brightness,
-        globalShadows = globalShadows,
-      )
+      val (parts, meta) = prepareScenePartsAndLighting(services, hiddenPartIds)
+      return buildSnapshot(parts, meta, camera, showShadows)
     }
 
     private const val SKY_VERT = """#version 300 es
@@ -767,25 +928,44 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
 
-uniform mat4 uMvp;
-uniform mat4 uModel;
-uniform vec3 uSize;
+layout(location = 3) in vec4 iModel0;
+layout(location = 4) in vec4 iModel1;
+layout(location = 5) in vec4 iModel2;
+layout(location = 6) in vec4 iModel3;
+layout(location = 7) in vec4 iSizeAlpha;
+layout(location = 8) in vec4 iColorRefl;
+layout(location = 9) in vec4 iMatSurf1;
+layout(location = 10) in vec4 iSurf2Flags;
+layout(location = 11) in vec4 iTexParams;
+
+uniform mat4 uVp;
 
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec3 vLocalPos;
 out vec3 vLocalNormal;
 out vec2 vUv;
+flat out vec4 vSizeAlpha;
+flat out vec4 vColorRefl;
+flat out ivec4 vMatSurf1;
+flat out ivec4 vSurf2Flags;
+flat out vec4 vTexParams;
 
 void main() {
-  vec4 wp = uModel * vec4(aPos, 1.0);
+  mat4 modelMat = mat4(iModel0, iModel1, iModel2, iModel3);
+  vec4 wp = modelMat * vec4(aPos, 1.0);
   vWorldPos = wp.xyz;
-  mat3 normalMat = transpose(inverse(mat3(uModel)));
+  mat3 normalMat = transpose(inverse(mat3(modelMat)));
   vWorldNormal = normalize(normalMat * aNormal);
-  vLocalPos = aPos * uSize;
+  vLocalPos = aPos * iSizeAlpha.xyz;
   vLocalNormal = aNormal;
   vUv = aUv;
-  gl_Position = uMvp * vec4(aPos, 1.0);
+  vSizeAlpha = iSizeAlpha;
+  vColorRefl = iColorRefl;
+  vMatSurf1 = ivec4(iMatSurf1 + 0.5);
+  vSurf2Flags = ivec4(iSurf2Flags + 0.5);
+  vTexParams = iTexParams;
+  gl_Position = uVp * wp;
 }
 """
 
@@ -797,15 +977,12 @@ in vec3 vWorldNormal;
 in vec3 vLocalPos;
 in vec3 vLocalNormal;
 in vec2 vUv;
+flat in vec4 vSizeAlpha;
+flat in vec4 vColorRefl;
+flat in ivec4 vMatSurf1;
+flat in ivec4 vSurf2Flags;
+flat in vec4 vTexParams;
 
-uniform vec3 uSize;
-uniform vec3 uColor;
-uniform float uAlpha;
-uniform float uReflectance;
-uniform int uMaterialCode;
-uniform ivec3 uSurfacesYFB; // Top, Bottom, Front
-uniform ivec3 uSurfacesBLR; // Back, Left, Right
-uniform ivec3 uFlags; // x: BaseplateGrid, y: SpawnDecal, z: Truss
 uniform vec3 uCamPos;
 uniform vec3 uSunDir;
 uniform float uBrightness;
@@ -837,6 +1014,13 @@ vec2 getStudCoords() {
   return vLocalPos.xy;
 }
 
+int currentFaceNormalId() {
+  vec3 an = abs(vLocalNormal);
+  if (an.y >= an.x && an.y >= an.z) return (vLocalNormal.y > 0.0) ? 1 : 4; // Top : Bottom
+  if (an.z >= an.x && an.z >= an.y) return (vLocalNormal.z > 0.0) ? 5 : 2; // Front : Back
+  return (vLocalNormal.x > 0.0) ? 0 : 3; // Right : Left
+}
+
 void main() {
   if (uIsShadow == 1) {
     fragColor = vec4(0.03, 0.05, 0.10, 0.28);
@@ -848,140 +1032,135 @@ void main() {
   vec3 L = normalize(uSunDir);
   vec2 studUv = getStudCoords();
 
-  vec3 albedo = uColor;
+  vec3 albedo = vColorRefl.rgb;
+  float outAlpha = vSizeAlpha.w;
+  float reflectance = vColorRefl.w;
+  int matCode = vMatSurf1.x;
   float specPower = 36.0;
   float specStrength = 0.28;
   float emissive = 0.0;
-  float outAlpha = uAlpha;
 
-  // Material procedural shading
-  if (uMaterialCode == 1) { // SmoothPlastic
-    specPower = 64.0;
-    specStrength = 0.42;
-  } else if (uMaterialCode == 2) { // Neon
-    emissive = 0.85;
-    specStrength = 0.1;
-  } else if (uMaterialCode == 3) { // Wood / WoodPlanks
+  if (matCode == 1) {
+    specPower = 64.0; specStrength = 0.42;
+  } else if (matCode == 2) {
+    emissive = 0.85; specStrength = 0.1;
+  } else if (matCode == 3) {
     float grain = sin(studUv.x * 5.0 + noise2(studUv * 2.0) * 3.5) * 0.5 + 0.5;
     albedo *= mix(0.84, 1.08, grain);
     specStrength = 0.12;
-  } else if (uMaterialCode == 4) { // Marble / Granite
+  } else if (matCode == 4) {
     float vein = abs(sin(studUv.x * 1.7 + studUv.y * 1.1 + noise2(studUv * 1.4) * 4.5));
     albedo = mix(albedo * 1.14, albedo * 0.78, smoothstep(0.65, 0.98, vein));
-    specPower = 72.0;
-    specStrength = 0.48;
-  } else if (uMaterialCode == 5) { // Concrete / Slate / Rock
+    specPower = 72.0; specStrength = 0.48;
+  } else if (matCode == 5) {
     float n = noise2(studUv * 3.2) * 0.65 + noise2(studUv * 9.5) * 0.35;
     albedo *= mix(0.82, 1.08, n);
     specStrength = 0.08;
-  } else if (uMaterialCode == 6) { // Metal / DiamondPlate / Foil
+  } else if (matCode == 6) {
     float sheen = noise2(studUv * 4.0);
     albedo *= mix(0.92, 1.10, sheen);
-    specPower = 90.0;
-    specStrength = 0.72;
-  } else if (uMaterialCode == 7) { // Brick / Masonry / Tiles
+    specPower = 90.0; specStrength = 0.72;
+  } else if (matCode == 7) {
     float row = floor(studUv.y * 1.4);
     float bx = fract(studUv.x * 0.7 + mod(row, 2.0) * 0.5);
     float by = fract(studUv.y * 1.4);
     float mortar = step(0.07, bx) * step(0.11, by);
     albedo = mix(albedo * 0.65, albedo, mortar);
     specStrength = 0.10;
-  } else if (uMaterialCode == 8) { // Grass / LeafyGrass
+  } else if (matCode == 8) {
     float g = noise2(studUv * 6.0);
     albedo *= mix(0.80, 1.12, g);
     specStrength = 0.05;
-  } else if (uMaterialCode == 9) { // Glass / Ice / Glacier
-    specPower = 110.0;
-    specStrength = 0.85;
-  } else if (uMaterialCode == 10) { // Sand / Ground / Sandstone
+  } else if (matCode == 9) {
+    specPower = 110.0; specStrength = 0.85;
+  } else if (matCode == 10) {
     float grain = noise2(studUv * 14.0);
     albedo *= mix(0.88, 1.10, grain);
     specStrength = 0.04;
-  } else if (uMaterialCode == 11) { // Fabric / Carpet / Cardboard
+  } else if (matCode == 11) {
     float weave = sin(studUv.x * 16.0) * sin(studUv.y * 16.0) * 0.5 + 0.5;
     albedo *= mix(0.86, 1.06, weave);
     specStrength = 0.03;
-  } else if (uMaterialCode == 12) { // CrackedLava
+  } else if (matCode == 12) {
     float crack = abs(noise2(studUv * 2.5) - 0.5);
     float glowMask = 1.0 - smoothstep(0.03, 0.11, crack);
     albedo = mix(albedo * 0.25, vec3(1.0, 0.35, 0.05), glowMask);
     emissive = glowMask * 0.95;
-  } else if (uMaterialCode == 13) { // Cobblestone / Pebble
+  } else if (matCode == 13) {
     float cell = noise2(floor(studUv * 2.5) * 3.7);
     albedo *= mix(0.75, 1.12, cell);
     specStrength = 0.12;
-  } else if (uMaterialCode == 14) { // CorrodedMetal / Rust
+  } else if (matCode == 14) {
     float rust = noise2(studUv * 2.8);
     albedo = mix(albedo, vec3(0.55, 0.28, 0.14), smoothstep(0.45, 0.80, rust) * 0.65);
     specStrength = 0.25;
-  } else if (uMaterialCode == 15) { // ForceField
+  } else if (matCode == 15) {
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.0);
     emissive = 0.45 + fresnel * 0.75;
     outAlpha = clamp(outAlpha * (0.35 + fresnel * 0.65), 0.15, 0.95);
-  } else if (uMaterialCode == 16) { // Snow
+  } else if (matCode == 16) {
     float sparkle = step(0.92, hash2(floor(studUv * 10.0)));
     albedo = mix(albedo * 1.04, vec3(1.0), 0.25 + sparkle * 0.4);
     specStrength = 0.32;
   }
 
-  // Roblox Baseplate 8-stud & 1-stud grid Texture
-  if (uFlags.x == 1 && vLocalNormal.y > 0.7) {
-    vec2 cell8 = abs(fract(studUv / 8.0) - 0.5);
-    float line8 = min(cell8.x, cell8.y);
-    float majorLine = 1.0 - smoothstep(0.008, 0.022, line8);
+  int packedFlags = vSurf2Flags.w;
+  bool hasSpawnDecal = (packedFlags & 1) != 0;
+  bool isTruss = (packedFlags & 2) != 0;
+  int texFaceId = (packedFlags >> 2) & 7;
+  int faceId = currentFaceNormalId();
+
+  // Child Texture grid overlay (honors presence/removal, Transparency, StudsPerTileU/V, Face)
+  float gridIntensity = vTexParams.x;
+  if (gridIntensity > 0.01 && faceId == texFaceId) {
+    float tileU = max(0.25, vTexParams.y);
+    float tileV = max(0.25, vTexParams.z);
+    vec2 cellMajor = abs(fract(vec2(studUv.x / tileU, studUv.y / tileV)) - 0.5);
+    float majorLine = 1.0 - smoothstep(0.008, 0.022, min(cellMajor.x, cellMajor.y));
     vec2 cell1 = abs(fract(studUv) - 0.5);
-    float line1 = min(cell1.x, cell1.y);
-    float minorLine = 1.0 - smoothstep(0.02, 0.05, line1);
-    albedo = mix(albedo, albedo * 0.86, minorLine * 0.55);
-    albedo = mix(albedo, albedo * 0.64, majorLine * 0.82);
+    float minorLine = 1.0 - smoothstep(0.02, 0.05, min(cell1.x, cell1.y));
+    albedo = mix(albedo, albedo * 0.86, minorLine * 0.55 * clamp(gridIntensity, 0.0, 1.2));
+    albedo = mix(albedo, albedo * 0.64, majorLine * 0.82 * clamp(gridIntensity, 0.0, 1.2));
   }
 
-  // All 6-face SurfaceType resolution (Top, Bottom, Front(+Z), Back(-Z), Left(-X), Right(+X))
   int surf = 0;
-  vec3 an = abs(vLocalNormal);
-  if (an.y >= an.x && an.y >= an.z) {
-    surf = (vLocalNormal.y > 0.0) ? uSurfacesYFB.x : uSurfacesYFB.y;
-  } else if (an.z >= an.x && an.z >= an.y) {
-    surf = (vLocalNormal.z > 0.0) ? uSurfacesYFB.z : uSurfacesBLR.x;
-  } else {
-    surf = (vLocalNormal.x < 0.0) ? uSurfacesBLR.y : uSurfacesBLR.z;
-  }
+  if (faceId == 1) surf = vMatSurf1.y; // Top
+  else if (faceId == 4) surf = vMatSurf1.z; // Bottom
+  else if (faceId == 5) surf = vMatSurf1.w; // Front
+  else if (faceId == 2) surf = vSurf2Flags.x; // Back
+  else if (faceId == 3) surf = vSurf2Flags.y; // Left
+  else surf = vSurf2Flags.z; // Right
 
-  if (surf == 1) { // Studs
+  if (surf == 1) {
     vec2 f = fract(studUv) - 0.5;
     float d = length(f);
     float studRim = smoothstep(0.28, 0.24, d) - smoothstep(0.24, 0.19, d);
     float studTop = smoothstep(0.24, 0.20, d);
     albedo *= 1.0 + studTop * 0.11 - studRim * 0.22;
-  } else if (surf == 2) { // Inlet
+  } else if (surf == 2) {
     vec2 f = abs(fract(studUv) - 0.5);
-    float boxD = max(f.x, f.y);
-    float hole = smoothstep(0.29, 0.24, boxD);
+    float hole = smoothstep(0.29, 0.24, max(f.x, f.y));
     albedo *= 1.0 - hole * 0.24;
-  } else if (surf == 3) { // Universal (alternating stud & inlet)
+  } else if (surf == 3) {
     float checker = mod(floor(studUv.x) + floor(studUv.y), 2.0);
     if (checker < 0.5) {
-      vec2 f = fract(studUv) - 0.5;
-      float d = length(f);
-      float studTop = smoothstep(0.24, 0.20, d);
+      float studTop = smoothstep(0.24, 0.20, length(fract(studUv) - 0.5));
       albedo *= 1.0 + studTop * 0.12;
     } else {
       vec2 f = abs(fract(studUv) - 0.5);
       float hole = smoothstep(0.28, 0.24, max(f.x, f.y));
       albedo *= 1.0 - hole * 0.22;
     }
-  } else if (surf == 4) { // Weld / Glue ("X" hatching)
+  } else if (surf == 4) {
     vec2 f = fract(studUv) - 0.5;
-    float d1 = abs(f.x - f.y);
-    float d2 = abs(f.x + f.y);
-    float crossMask = 1.0 - step(0.08, min(d1, d2));
+    float crossMask = 1.0 - step(0.08, min(abs(f.x - f.y), abs(f.x + f.y)));
     albedo = mix(albedo, albedo * 0.62, crossMask * 0.65);
-  } else if (surf == 5) { // Hinge (yellow cylindrical indicator at face center)
+  } else if (surf == 5) {
     float dCenter = length(vUv - 0.5);
     if (dCenter < 0.22) {
       albedo = mix(vec3(0.95, 0.80, 0.14), vec3(0.65, 0.50, 0.05), smoothstep(0.14, 0.22, dCenter));
     }
-  } else if (surf == 6) { // Motor (grey ring & inner shaft indicator at face center)
+  } else if (surf == 6) {
     float dCenter = length(vUv - 0.5);
     if (dCenter < 0.26) {
       if (dCenter > 0.15) albedo = vec3(0.66, 0.69, 0.74);
@@ -989,8 +1168,7 @@ void main() {
     }
   }
 
-  // TrussPart visual lattice beams
-  if (uFlags.z == 1) {
+  if (isTruss) {
     vec2 f = fract(studUv * 0.5);
     float frame = step(0.14, f.x) * step(f.x, 0.86) * step(0.14, f.y) * step(f.y, 0.86);
     float diag = min(abs(f.x - f.y), abs(f.x + f.y - 1.0));
@@ -1000,14 +1178,11 @@ void main() {
     }
   }
 
-  // SpawnLocation Top Decal
-  if (uFlags.y == 1 && vLocalNormal.y > 0.75) {
-    vec2 decalUv = vUv;
-    vec4 decalSample = texture(uSpawnTex, decalUv);
+  if (hasSpawnDecal && vLocalNormal.y > 0.75) {
+    vec4 decalSample = texture(uSpawnTex, vUv);
     albedo = mix(albedo, decalSample.rgb, decalSample.a * 0.92);
   }
 
-  // Lighting: Hemisphere + Sun Diffuse + Blinn-Phong Specular
   float dayFactor = clamp(1.0 - abs(uClockTime - 12.5) / 6.5, 0.15, 1.0);
   float hemi = N.y * 0.5 + 0.5;
   vec3 ambient = mix(vec3(0.26, 0.28, 0.34), vec3(0.42, 0.48, 0.58), hemi) * (0.65 + 0.35 * dayFactor);
@@ -1018,15 +1193,13 @@ void main() {
 
   vec3 lit = albedo * (ambient + diffuse) + vec3(spec) + albedo * emissive;
 
-  // Reflectance / Skybox mirror
-  if (uReflectance > 0.01) {
+  if (reflectance > 0.01) {
     vec3 R = reflect(-V, N);
     float rH = clamp(R.y * 0.8 + 0.2, 0.0, 1.0);
     vec3 envSky = mix(vec3(0.72, 0.84, 0.96), vec3(0.24, 0.49, 0.85), rH);
-    lit = mix(lit, envSky, clamp(uReflectance * 0.78, 0.0, 0.9));
+    lit = mix(lit, envSky, clamp(reflectance * 0.78, 0.0, 0.9));
   }
 
-  // Distance fog blending gently into horizon
   float dist = length(vWorldPos - uCamPos);
   float fogFactor = clamp((dist - 420.0) / 1400.0, 0.0, 0.85);
   vec3 fogColor = mix(vec3(0.11, 0.16, 0.28), vec3(0.72, 0.84, 0.96), dayFactor);

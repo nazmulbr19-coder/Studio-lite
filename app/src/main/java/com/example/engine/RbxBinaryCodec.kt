@@ -133,6 +133,9 @@ object RbxBinaryCodec {
       val classCount = headerBuf.int
       val instanceCount = headerBuf.int
       // Remaining 8 bytes in header are reserved
+      if (classCount < 0 || classCount > 100_000 || instanceCount < 0 || instanceCount > 2_000_000) {
+        return Result.failure(IllegalArgumentException("$fileName has corrupted header counts (classes=$classCount, instances=$instanceCount)."))
+      }
 
       var pos = 32
       val chunkNames = mutableListOf<String>()
@@ -158,6 +161,12 @@ object RbxBinaryCodec {
           val skip = if (compLen == 0) uncompLen else compLen
           pos += skip.coerceAtLeast(0)
           break
+        }
+
+        if (compLen < 0 || uncompLen !in 0..64_000_000) {
+          return Result.failure(
+            IllegalStateException("Corrupted chunk size in $fileName ($chunkName: comp=$compLen, uncomp=$uncompLen).")
+          )
         }
 
         val payloadLen = if (compLen == 0) uncompLen else compLen
@@ -275,6 +284,9 @@ object RbxBinaryCodec {
 
   private fun decompressChunk(compressed: ByteArray, uncompLen: Int, chunkName: String): ByteArray {
     if (uncompLen <= 0) return ByteArray(0)
+    if (uncompLen > 64_000_000) {
+      throw IllegalStateException("Oversized chunk $chunkName ($uncompLen bytes)")
+    }
     // Zstd magic header: 0x28 0xB5 0x2F 0xFD
     if (compressed.size >= 4 &&
       compressed[0] == 0x28.toByte() &&
@@ -283,7 +295,12 @@ object RbxBinaryCodec {
       compressed[3] == 0xFD.toByte()
     ) {
       val dest = ByteArray(uncompLen)
-      val written = Zstd.decompress(dest, compressed)
+      val written =
+        try {
+          Zstd.decompress(dest, compressed)
+        } catch (t: Throwable) {
+          throw IllegalStateException("Corrupted Zstd chunk $chunkName: ${t.message}", t)
+        }
       if (Zstd.isError(written)) {
         throw IllegalStateException("Zstd error in $chunkName: ${Zstd.getErrorName(written)}")
       }
@@ -291,7 +308,11 @@ object RbxBinaryCodec {
     }
     // Standard LZ4 raw block decompression
     val dest = ByteArray(uncompLen)
-    LZ4Factory.safeInstance().fastDecompressor().decompress(compressed, 0, dest, 0, uncompLen)
+    try {
+      LZ4Factory.safeInstance().fastDecompressor().decompress(compressed, 0, dest, 0, uncompLen)
+    } catch (t: Throwable) {
+      throw IllegalStateException("Corrupted LZ4 chunk $chunkName: ${t.message}", t)
+    }
     return dest
   }
 
@@ -299,7 +320,7 @@ object RbxBinaryCodec {
     if (raw.size < 8) return
     val r = ChunkReader(raw)
     r.readIntLE() // version (0)
-    val count = r.readIntLE()
+    val count = r.readIntLE().coerceIn(0, 1_000_000)
     for (i in 0 until count) {
       if (r.remaining() < 20) break
       r.skip(16) // 16-byte MD5 hash

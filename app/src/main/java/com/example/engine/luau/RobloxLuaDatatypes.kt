@@ -191,6 +191,8 @@ object RobloxLuaDatatypes {
       listeners.removeAll { !it.active }
     }
 
+    fun hasListeners(): Boolean = listeners.any { it.active }
+
     fun clear() = listeners.clear()
   }
 
@@ -1032,6 +1034,8 @@ object RobloxLuaDatatypes {
     root.rawset("Technology", enumTypeTable("Technology", listOf("Voxel" to 1, "Compatibility" to 2, "ShadowMap" to 3, "Future" to 4)))
     root.rawset("EasingStyle", enumTypeTable("EasingStyle", listOf("Linear" to 0, "Sine" to 1, "Back" to 2, "Quad" to 3, "Quart" to 4, "Quint" to 5, "Bounce" to 6, "Elastic" to 7)))
     root.rawset("EasingDirection", enumTypeTable("EasingDirection", listOf("In" to 0, "Out" to 1, "InOut" to 2)))
+    root.rawset("HumanoidRigType", enumTypeTable("HumanoidRigType", listOf("R6" to 0, "R15" to 1)))
+    root.rawset("CameraMode", enumTypeTable("CameraMode", listOf("Classic" to 0, "LockFirstPerson" to 1)))
 
     val mt = LuaTable()
     mt.rawset("__index", object : TwoArgFunction() {

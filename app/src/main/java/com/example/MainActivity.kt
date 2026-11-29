@@ -109,6 +109,9 @@ fun MobileStudioRoot(
   val openFileLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         val name = resolveDisplayName(context, uri)
         viewModel.openExternalPlaceUri(uri, name)
       }
@@ -153,6 +156,9 @@ fun MobileStudioRoot(
   val importModelLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         val name = resolveDisplayName(context, uri)
         viewModel.importModelIntoToolbox(uri, name)
       }
@@ -161,6 +167,9 @@ fun MobileStudioRoot(
   val installPluginFileLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         val name = resolveDisplayName(context, uri)
         viewModel.installPluginFromFile(uri, name)
       }

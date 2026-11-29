@@ -90,11 +90,34 @@ data class BrickColor(
     val BrightYellow = BrickColor(24, "Bright yellow", 245, 205, 48)
     val BrightGreen = BrickColor(37, "Bright green", 75, 151, 75)
 
+    private val extraAvatarColors: Map<Int, BrickColor> =
+      mapOf(
+        192 to BrickColor(192, "Reddish brown", 105, 64, 40),
+        217 to BrickColor(217, "Brown", 124, 92, 70),
+        226 to BrickColor(226, "Cool yellow", 253, 234, 141),
+        305 to BrickColor(305, "Grime", 127, 142, 100),
+        317 to BrickColor(317, "Olive", 193, 190, 66),
+        330 to BrickColor(330, "Alder", 180, 128, 255),
+        361 to BrickColor(361, "Dirt brown", 86, 66, 54),
+        1001 to BrickColor(1001, "Institutional white", 248, 248, 248),
+        1002 to BrickColor(1002, "Mid gray", 205, 205, 205),
+        1003 to BrickColor(1003, "Really black", 17, 17, 17),
+        1004 to BrickColor(1004, "Really red", 255, 0, 0),
+        1005 to BrickColor(1005, "Deep orange", 255, 176, 0),
+        1010 to BrickColor(1010, "Really blue", 0, 0, 255),
+        1020 to BrickColor(1020, "Lime green", 0, 255, 0),
+        1030 to BrickColor(1030, "Gold", 239, 184, 56),
+      )
+
     fun fromId(id: Int): BrickColor =
-      palette64.firstOrNull { it.id == id } ?: MediumStoneGrey
+      palette64.firstOrNull { it.id == id } ?: extraAvatarColors[id] ?: MediumStoneGrey
+
+    fun fromNumber(number: Int): BrickColor = fromId(number)
 
     fun fromName(name: String): BrickColor =
-      palette64.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MediumStoneGrey
+      palette64.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        ?: extraAvatarColors.values.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        ?: MediumStoneGrey
 
     fun nearest(color: Color3): BrickColor {
       val cr = (color.r * 255f).toInt()

@@ -822,13 +822,48 @@ object PlaceTemplates {
     rigType: GameAvatarType,
     origin: Vector3 = Vector3(0f, 3f, 0f),
     rigName: String = "Dummy",
+    appearance: com.example.data.RobloxAvatarAppearance? = null,
+    walkSpeed: Float = 16f,
+    jumpPower: Float = 50f,
   ): RobloxInstance {
-    val skinColor = BrickColor.BrightYellow.color3
-    val torsoColor = BrickColor.BrightBlue.color3
-    val legColor = BrickColor.BrightGreen.color3
+    val headColor = appearance?.headColor ?: BrickColor.BrightYellow.color3
+    val torsoColor = appearance?.torsoColor ?: BrickColor.BrightBlue.color3
+    val leftArmColor = appearance?.leftArmColor ?: BrickColor.BrightYellow.color3
+    val rightArmColor = appearance?.rightArmColor ?: BrickColor.BrightYellow.color3
+    val leftLegColor = appearance?.leftLegColor ?: BrickColor.BrightGreen.color3
+    val rightLegColor = appearance?.rightLegColor ?: BrickColor.BrightGreen.color3
     val baseY = origin.y
     val cx = origin.x
     val cz = origin.z
+
+    val accessoryParts =
+      if (appearance != null && appearance.accessoryNames.isNotEmpty()) {
+        listOf(
+          RobloxInstance(
+            className = "Part",
+            name = "Hat",
+            position = Vector3(cx, baseY + if (rigType == GameAvatarType.R6) 5.15f else 5.3f, cz),
+            size = Vector3(1.5f, 0.45f, 1.5f),
+            color = BrickColor.DarkStoneGrey.color3,
+            brickColorName = BrickColor.DarkStoneGrey.name,
+            material = RobloxMaterial.SmoothPlastic,
+            anchored = true,
+            canCollide = false,
+            attributes = mapOf("AccessoryName" to appearance.accessoryNames.first()),
+          )
+        )
+      } else {
+        emptyList()
+      }
+
+    val humanoidAttrs =
+      mapOf(
+        "RigType" to rigType.displayName,
+        "WalkSpeed" to walkSpeed.toString(),
+        "JumpPower" to jumpPower.toString(),
+        "Health" to "100",
+        "MaxHealth" to "100",
+      )
 
     val parts =
       if (rigType == GameAvatarType.R6) {
@@ -836,7 +871,7 @@ object PlaceTemplates {
           RobloxInstance(
             className = "Humanoid",
             name = "Humanoid",
-            attributes = mapOf("RigType" to "R6", "WalkSpeed" to "16", "JumpPower" to "50", "Health" to "100"),
+            attributes = humanoidAttrs,
           ),
           RobloxInstance(
             className = "Part",
@@ -853,7 +888,7 @@ object PlaceTemplates {
             position = Vector3(cx, baseY + 3f, cz),
             size = Vector3(2f, 2f, 1f),
             color = torsoColor,
-            brickColorName = BrickColor.BrightBlue.name,
+            brickColorName = BrickColor.nearest(torsoColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -861,8 +896,8 @@ object PlaceTemplates {
             name = "Head",
             position = Vector3(cx, baseY + 4.5f, cz),
             size = Vector3(2f, 1f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = headColor,
+            brickColorName = BrickColor.nearest(headColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -870,8 +905,8 @@ object PlaceTemplates {
             name = "Left Arm",
             position = Vector3(cx - 1.5f, baseY + 3f, cz),
             size = Vector3(1f, 2f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = leftArmColor,
+            brickColorName = BrickColor.nearest(leftArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -879,8 +914,8 @@ object PlaceTemplates {
             name = "Right Arm",
             position = Vector3(cx + 1.5f, baseY + 3f, cz),
             size = Vector3(1f, 2f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = rightArmColor,
+            brickColorName = BrickColor.nearest(rightArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -888,8 +923,8 @@ object PlaceTemplates {
             name = "Left Leg",
             position = Vector3(cx - 0.5f, baseY + 1f, cz),
             size = Vector3(1f, 2f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = leftLegColor,
+            brickColorName = BrickColor.nearest(leftLegColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -897,17 +932,17 @@ object PlaceTemplates {
             name = "Right Leg",
             position = Vector3(cx + 0.5f, baseY + 1f, cz),
             size = Vector3(1f, 2f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = rightLegColor,
+            brickColorName = BrickColor.nearest(rightLegColor).name,
             anchored = true,
           ),
-        )
+        ) + accessoryParts
       } else {
         listOf(
           RobloxInstance(
             className = "Humanoid",
             name = "Humanoid",
-            attributes = mapOf("RigType" to "R15", "WalkSpeed" to "16", "JumpPower" to "50", "Health" to "100"),
+            attributes = humanoidAttrs,
           ),
           RobloxInstance(
             className = "Part",
@@ -924,7 +959,7 @@ object PlaceTemplates {
             position = Vector3(cx, baseY + 2.2f, cz),
             size = Vector3(2f, 0.4f, 1f),
             color = torsoColor,
-            brickColorName = BrickColor.BrightBlue.name,
+            brickColorName = BrickColor.nearest(torsoColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -933,7 +968,7 @@ object PlaceTemplates {
             position = Vector3(cx, baseY + 3.2f, cz),
             size = Vector3(2f, 1.6f, 1f),
             color = torsoColor,
-            brickColorName = BrickColor.BrightBlue.name,
+            brickColorName = BrickColor.nearest(torsoColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -941,8 +976,8 @@ object PlaceTemplates {
             name = "Head",
             position = Vector3(cx, baseY + 4.6f, cz),
             size = Vector3(1.2f, 1.2f, 1.2f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = headColor,
+            brickColorName = BrickColor.nearest(headColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -950,8 +985,8 @@ object PlaceTemplates {
             name = "LeftUpperArm",
             position = Vector3(cx - 1.5f, baseY + 3.5f, cz),
             size = Vector3(1f, 0.8f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = leftArmColor,
+            brickColorName = BrickColor.nearest(leftArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -959,8 +994,8 @@ object PlaceTemplates {
             name = "LeftLowerArm",
             position = Vector3(cx - 1.5f, baseY + 2.7f, cz),
             size = Vector3(1f, 0.7f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = leftArmColor,
+            brickColorName = BrickColor.nearest(leftArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -968,8 +1003,8 @@ object PlaceTemplates {
             name = "LeftHand",
             position = Vector3(cx - 1.5f, baseY + 2.15f, cz),
             size = Vector3(1f, 0.3f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = leftArmColor,
+            brickColorName = BrickColor.nearest(leftArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -977,8 +1012,8 @@ object PlaceTemplates {
             name = "RightUpperArm",
             position = Vector3(cx + 1.5f, baseY + 3.5f, cz),
             size = Vector3(1f, 0.8f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = rightArmColor,
+            brickColorName = BrickColor.nearest(rightArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -986,8 +1021,8 @@ object PlaceTemplates {
             name = "RightLowerArm",
             position = Vector3(cx + 1.5f, baseY + 2.7f, cz),
             size = Vector3(1f, 0.7f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = rightArmColor,
+            brickColorName = BrickColor.nearest(rightArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -995,8 +1030,8 @@ object PlaceTemplates {
             name = "RightHand",
             position = Vector3(cx + 1.5f, baseY + 2.15f, cz),
             size = Vector3(1f, 0.3f, 1f),
-            color = skinColor,
-            brickColorName = BrickColor.BrightYellow.name,
+            color = rightArmColor,
+            brickColorName = BrickColor.nearest(rightArmColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -1004,8 +1039,8 @@ object PlaceTemplates {
             name = "LeftUpperLeg",
             position = Vector3(cx - 0.5f, baseY + 1.6f, cz),
             size = Vector3(1f, 0.8f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = leftLegColor,
+            brickColorName = BrickColor.nearest(leftLegColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -1013,8 +1048,8 @@ object PlaceTemplates {
             name = "LeftLowerLeg",
             position = Vector3(cx - 0.5f, baseY + 0.8f, cz),
             size = Vector3(1f, 0.7f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = leftLegColor,
+            brickColorName = BrickColor.nearest(leftLegColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -1022,8 +1057,8 @@ object PlaceTemplates {
             name = "LeftFoot",
             position = Vector3(cx - 0.5f, baseY + 0.2f, cz),
             size = Vector3(1f, 0.3f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = leftLegColor,
+            brickColorName = BrickColor.nearest(leftLegColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -1031,8 +1066,8 @@ object PlaceTemplates {
             name = "RightUpperLeg",
             position = Vector3(cx + 0.5f, baseY + 1.6f, cz),
             size = Vector3(1f, 0.8f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = rightLegColor,
+            brickColorName = BrickColor.nearest(rightLegColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -1040,8 +1075,8 @@ object PlaceTemplates {
             name = "RightLowerLeg",
             position = Vector3(cx + 0.5f, baseY + 0.8f, cz),
             size = Vector3(1f, 0.7f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = rightLegColor,
+            brickColorName = BrickColor.nearest(rightLegColor).name,
             anchored = true,
           ),
           RobloxInstance(
@@ -1049,11 +1084,11 @@ object PlaceTemplates {
             name = "RightFoot",
             position = Vector3(cx + 0.5f, baseY + 0.2f, cz),
             size = Vector3(1f, 0.3f, 1f),
-            color = legColor,
-            brickColorName = BrickColor.BrightGreen.name,
+            color = rightLegColor,
+            brickColorName = BrickColor.nearest(rightLegColor).name,
             anchored = true,
           ),
-        )
+        ) + accessoryParts
       }
 
     return RobloxInstance(

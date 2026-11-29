@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +61,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.StudioSettingsState
 import com.example.engine.Basis3D
 import com.example.engine.DataModelTreeOps
@@ -143,6 +147,7 @@ fun Viewport3DCanvas(
   camera: CameraState,
   settings: StudioSettingsState,
   isPlaytesting: Boolean = false,
+  playtestCharacterModelId: String? = null,
   onOrbitCamera: (Float, Float) -> Unit,
   onZoomCamera: (Float) -> Unit,
   onMoveCameraLocal: (Float, Float, Float) -> Unit,
@@ -156,6 +161,7 @@ fun Viewport3DCanvas(
   onSelectGui: (String) -> Unit = {},
   onUpdateGuiInstance: (RobloxInstance) -> Unit = {},
   onPlaytestButtonClick: (RobloxInstance) -> Unit = {},
+  playtestOverlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
@@ -235,14 +241,41 @@ fun Viewport3DCanvas(
       collectActiveEmitters(services)
     }
 
-  val starterGuiService = remember(services) { DataModelTreeOps.findService(services, "StarterGui") }
+  val guiContainer =
+    remember(services, isPlaytesting) {
+      val starterGui = DataModelTreeOps.findService(services, "StarterGui")
+      if (isPlaytesting) {
+        val players = DataModelTreeOps.findService(services, "Players")
+        val player = players?.children?.firstOrNull { it.className == "Player" }
+        val playerGui = player?.children?.firstOrNull { it.className == "PlayerGui" }
+        if (playerGui?.children?.any { it.className == "ScreenGui" } == true) playerGui else starterGui
+      } else {
+        starterGui
+      }
+    }
   val hasActiveScreenGuis =
-    remember(starterGuiService) {
-      starterGuiService?.children?.any {
+    remember(guiContainer) {
+      guiContainer?.children?.any {
         it.className == "ScreenGui" && (it.attributes["Enabled"]?.toBooleanStrictOrNull() ?: true)
       } == true
     }
   var showUiOverlay by remember { mutableStateOf(true) }
+
+  val firstPersonHiddenPartIds =
+    remember(isPlaytesting, playtestCharacterModelId, camera.distance, settings.playtestCameraMode, services) {
+      val inFirstPerson =
+        isPlaytesting && (settings.playtestCameraMode == "LockFirstPerson" || camera.distance <= 2.0f)
+      if (!inFirstPerson || playtestCharacterModelId == null) {
+        emptySet()
+      } else {
+        val charModel = DataModelTreeOps.findById(services, playtestCharacterModelId)
+        if (charModel != null) {
+          DataModelTreeOps.collectAllParts(listOf(charModel)).map { it.id }.toSet()
+        } else {
+          emptySet()
+        }
+      }
+    }
 
   // Live 60fps / 30fps particle simulation loop when ParticleEmitters are active in Workspace
   val liveParticles = remember { mutableListOf<LiveParticle>() }
@@ -322,14 +355,45 @@ fun Viewport3DCanvas(
   var activeHandle by remember { mutableStateOf<ActiveGizmoHandle?>(null) }
   var activeDeltaText by remember { mutableStateOf<String?>(null) }
 
-  // OpenGL ES 3.0 renderer
+  // OpenGL ES 3.0 renderer + cached DataModel geometry/CSG expansion (avoids per-frame rebuild during 60Hz camera drags)
+  val glPrepared =
+    remember(services, firstPersonHiddenPartIds) {
+      StudioGlRenderer.prepareScenePartsAndLighting(
+        services = services,
+        hiddenPartIds = firstPersonHiddenPartIds,
+      )
+    }
   val glRenderer = remember {
     StudioGlRenderer { measuredFps ->
       fps = measuredFps
     }
   }
   SideEffect {
-    glRenderer.sceneSnapshot = StudioGlRenderer.buildSnapshot(services, camera, settings.showShadows)
+    glRenderer.sceneSnapshot =
+      StudioGlRenderer.buildSnapshot(
+        expandedParts = glPrepared.first,
+        lightingMeta = glPrepared.second,
+        camera = camera,
+        showShadows = settings.showShadows,
+      )
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var glSurfaceView by remember { mutableStateOf<GLSurfaceView?>(null) }
+  DisposableEffect(lifecycleOwner, glSurfaceView) {
+    val glView = glSurfaceView
+    val observer =
+      LifecycleEventObserver { _, event ->
+        when (event) {
+          Lifecycle.Event.ON_RESUME -> glView?.onResume()
+          Lifecycle.Event.ON_PAUSE -> glView?.onPause()
+          else -> Unit
+        }
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
   }
 
   // Virtual thumbstick camera flight
@@ -347,6 +411,7 @@ fun Viewport3DCanvas(
   val currentCamera by rememberUpdatedState(camera)
   val currentTool by rememberUpdatedState(activeTool)
   val currentSettings by rememberUpdatedState(settings)
+  val currentIsPlaytesting by rememberUpdatedState(isPlaytesting)
   val currentEditableParts by rememberUpdatedState(editableParts)
   val currentWeldedEditableParts by rememberUpdatedState(weldedEditableParts)
   val currentNoCollisionPairs by rememberUpdatedState(noCollisionPairs)
@@ -380,7 +445,13 @@ fun Viewport3DCanvas(
           preserveEGLContextOnPause = true
           setRenderer(glRenderer)
           renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+          glSurfaceView = this
         }
+      },
+      onRelease = { glView ->
+        glView.queueEvent { glRenderer.release() }
+        glView.onPause()
+        if (glSurfaceView === glView) glSurfaceView = null
       },
       modifier = Modifier.fillMaxSize(),
     )
@@ -407,7 +478,7 @@ fun Viewport3DCanvas(
               val editList = currentEditableParts
               val toolAtDown = currentTool
               val gizmoHit =
-                if (pb != null && editList.isNotEmpty() && toolAtDown != EditorTool.Select) {
+                if (!currentIsPlaytesting && pb != null && editList.isNotEmpty() && toolAtDown != EditorTool.Select) {
                   hitTestGizmo(
                     tap = downPos,
                     tool = toolAtDown,
@@ -649,7 +720,7 @@ fun Viewport3DCanvas(
                   }
                 }
 
-                if (!didDrag && !wasMultiTouch) {
+                if (!didDrag && !wasMultiTouch && !currentIsPlaytesting) {
                   val vpTap = ViewportMath3D.computeViewProjMatrix(currentCamera, w, h)
                   val picked =
                     ViewportMath3D.pickPartAtScreenPoint(
@@ -671,75 +742,77 @@ fun Viewport3DCanvas(
       if (w <= 1f || h <= 1f) return@Canvas
       val vp = ViewportMath3D.computeViewProjMatrix(camera, w, h)
 
-      // Draw Roblox Studio Blue SelectionBox Outlines
-      for (node in selectedNodes) {
-        if (node.isBasePart) {
-          val corners = ViewportMath3D.worldObbCorners(node)
-          drawWireBox(corners, vp, w, h, StudioBlueBright, strokeWidth = 3.2f)
-        } else {
-          val modelParts = DataModelTreeOps.collectAllParts(listOf(node))
-          val aabb = ViewportMath3D.worldAabbForParts(modelParts)
-          if (aabb != null) {
-            val (mn, mx) = aabb
-            val corners =
-              listOf(
-                Vector3(mn.x, mn.y, mn.z),
-                Vector3(mx.x, mn.y, mn.z),
-                Vector3(mx.x, mn.y, mx.z),
-                Vector3(mn.x, mn.y, mx.z),
-                Vector3(mn.x, mx.y, mn.z),
-                Vector3(mx.x, mx.y, mn.z),
-                Vector3(mx.x, mx.y, mx.z),
-                Vector3(mn.x, mx.y, mx.z),
+      if (!isPlaytesting) {
+        // Draw Roblox Studio Blue SelectionBox Outlines
+        for (node in selectedNodes) {
+          if (node.isBasePart) {
+            val corners = ViewportMath3D.worldObbCorners(node)
+            drawWireBox(corners, vp, w, h, StudioBlueBright, strokeWidth = 3.2f)
+          } else {
+            val modelParts = DataModelTreeOps.collectAllParts(listOf(node))
+            val aabb = ViewportMath3D.worldAabbForParts(modelParts)
+            if (aabb != null) {
+              val (mn, mx) = aabb
+              val corners =
+                listOf(
+                  Vector3(mn.x, mn.y, mn.z),
+                  Vector3(mx.x, mn.y, mn.z),
+                  Vector3(mx.x, mn.y, mx.z),
+                  Vector3(mn.x, mn.y, mx.z),
+                  Vector3(mn.x, mx.y, mn.z),
+                  Vector3(mx.x, mx.y, mn.z),
+                  Vector3(mx.x, mx.y, mx.z),
+                  Vector3(mn.x, mx.y, mx.z),
+                )
+              drawWireBox(corners, vp, w, h, StudioBlueBright, strokeWidth = 3.5f)
+            }
+          }
+        }
+
+        // Draw 3D Constraint Links (WeldConstraint / NoCollisionConstraint)
+        for (link in constraintLinks) {
+          val highlight =
+            link.constraint.id in effectiveSelectedIds ||
+              link.part0.id in effectiveSelectedIds ||
+              link.part1.id in effectiveSelectedIds
+          if (highlight) {
+            val p0Screen = ViewportMath3D.projectWorldToScreen(link.part0.position, vp, w, h)
+            val p1Screen = ViewportMath3D.projectWorldToScreen(link.part1.position, vp, w, h)
+            if (p0Screen != null && p1Screen != null) {
+              val linkColor = if (link.isWeld) Color(0xFF22C55E) else Color(0xFFF59E0B)
+              drawLine(
+                color = linkColor,
+                start = p0Screen,
+                end = p1Screen,
+                strokeWidth = 3.5f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
               )
-            drawWireBox(corners, vp, w, h, StudioBlueBright, strokeWidth = 3.5f)
+              val mid = Offset((p0Screen.x + p1Screen.x) * 0.5f, (p0Screen.y + p1Screen.y) * 0.5f)
+              drawCircle(color = linkColor, radius = 6.5f, center = mid)
+              drawCircle(color = Color.White, radius = 2.8f, center = mid)
+            }
           }
         }
-      }
 
-      // Draw 3D Constraint Links (WeldConstraint / NoCollisionConstraint)
-      for (link in constraintLinks) {
-        val highlight =
-          link.constraint.id in effectiveSelectedIds ||
-            link.part0.id in effectiveSelectedIds ||
-            link.part1.id in effectiveSelectedIds
-        if (highlight) {
-          val p0Screen = ViewportMath3D.projectWorldToScreen(link.part0.position, vp, w, h)
-          val p1Screen = ViewportMath3D.projectWorldToScreen(link.part1.position, vp, w, h)
-          if (p0Screen != null && p1Screen != null) {
-            val linkColor = if (link.isWeld) Color(0xFF22C55E) else Color(0xFFF59E0B)
-            drawLine(
-              color = linkColor,
-              start = p0Screen,
-              end = p1Screen,
-              strokeWidth = 3.5f,
-              pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
-            )
-            val mid = Offset((p0Screen.x + p1Screen.x) * 0.5f, (p0Screen.y + p1Screen.y) * 0.5f)
-            drawCircle(color = linkColor, radius = 6.5f, center = mid)
-            drawCircle(color = Color.White, radius = 2.8f, center = mid)
-          }
+        // Draw 3D Attachment Gizmo Markers
+        for (att in attachments) {
+          val center2D = ViewportMath3D.projectWorldToScreen(att.worldPos, vp, w, h) ?: continue
+          val tipX = ViewportMath3D.projectWorldToScreen(att.worldPos + att.basis.right * 0.8f, vp, w, h)
+          val tipY = ViewportMath3D.projectWorldToScreen(att.worldPos + att.basis.up * 0.8f, vp, w, h)
+          val attColor = if (att.isSelected) Color(0xFFFACC15) else Color(0xFF4ADE80)
+          if (tipX != null) drawLine(Color(0xFFEF4444), center2D, tipX, strokeWidth = 2.5f)
+          if (tipY != null) drawLine(Color(0xFF22C55E), center2D, tipY, strokeWidth = 2.5f)
+          val r = if (att.isSelected) 11f else 8f
+          val diamond =
+            Path().apply {
+              moveTo(center2D.x, center2D.y - r)
+              lineTo(center2D.x + r, center2D.y)
+              lineTo(center2D.x, center2D.y + r)
+              lineTo(center2D.x - r, center2D.y)
+              close()
+            }
+          drawPath(diamond, color = attColor.copy(alpha = 0.88f))
         }
-      }
-
-      // Draw 3D Attachment Gizmo Markers
-      for (att in attachments) {
-        val center2D = ViewportMath3D.projectWorldToScreen(att.worldPos, vp, w, h) ?: continue
-        val tipX = ViewportMath3D.projectWorldToScreen(att.worldPos + att.basis.right * 0.8f, vp, w, h)
-        val tipY = ViewportMath3D.projectWorldToScreen(att.worldPos + att.basis.up * 0.8f, vp, w, h)
-        val attColor = if (att.isSelected) Color(0xFFFACC15) else Color(0xFF4ADE80)
-        if (tipX != null) drawLine(Color(0xFFEF4444), center2D, tipX, strokeWidth = 2.5f)
-        if (tipY != null) drawLine(Color(0xFF22C55E), center2D, tipY, strokeWidth = 2.5f)
-        val r = if (att.isSelected) 11f else 8f
-        val diamond =
-          Path().apply {
-            moveTo(center2D.x, center2D.y - r)
-            lineTo(center2D.x + r, center2D.y)
-            lineTo(center2D.x, center2D.y + r)
-            lineTo(center2D.x - r, center2D.y)
-            close()
-          }
-        drawPath(diamond, color = attColor.copy(alpha = 0.88f))
       }
 
       // Draw Live ParticleEmitter Billboard Particles
@@ -766,7 +839,7 @@ fun Viewport3DCanvas(
 
       // Draw Active 3D RGB Gizmo (Move / Scale / Rotate)
       val pb = pivotAndBasis
-      if (pb != null && editableParts.isNotEmpty() && activeTool != EditorTool.Select) {
+      if (!isPlaytesting && pb != null && editableParts.isNotEmpty() && activeTool != EditorTool.Select) {
         drawGizmoHandles(
           tool = activeTool,
           pivot = pb.first,
@@ -781,11 +854,11 @@ fun Viewport3DCanvas(
       }
     }
 
-    // 2.5 Live 2D StarterGui -> ScreenGui Overlay Renderer
-    if (hasActiveScreenGuis && showUiOverlay) {
+    // 2.5 Live 2D StarterGui / PlayerGui -> ScreenGui Overlay Renderer
+    if (hasActiveScreenGuis && (isPlaytesting || showUiOverlay)) {
       RobloxUiOverlay(
         services = services,
-        selectedIds = effectiveSelectedIds,
+        selectedIds = if (isPlaytesting) emptySet() else effectiveSelectedIds,
         isPlaytesting = isPlaytesting,
         onSelectGui = onSelectGui,
         onBeginGuiTransform = onBeginGizmoTransform,
@@ -796,202 +869,191 @@ fun Viewport3DCanvas(
       )
     }
 
-    // 3. Top-Left HUD Pills (Live FPS, Active Tool / Gizmo Delta, UI Toggle & Playtest badge)
-    Column(
-      modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    if (isPlaytesting) {
+      playtestOverlay()
+    } else {
+      // 3. Top-Left HUD Pills (Live FPS, Active Tool / Gizmo Delta, UI Toggle)
+      Column(
+        modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        Surface(
-          color = StudioSurface.copy(alpha = 0.80f),
-          shape = RoundedCornerShape(8.dp),
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text(
-            text = "$fps FPS • ${allParts.size} parts",
-            style = MaterialTheme.typography.labelSmall,
-            color = StudioTextPrimary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-        Surface(
-          color = StudioSurface.copy(alpha = 0.80f),
-          shape = RoundedCornerShape(8.dp),
-        ) {
-          val modeLabel = if (settings.selectModelsWhole) "Model" else "Part"
-          val colLabel = if (settings.collisionsEnabled) "Collisions ON" else "Collisions OFF"
-          Text(
-            text = "${activeTool.name} • $modeLabel • $colLabel",
-            style = MaterialTheme.typography.labelSmall,
-            color = StudioTextPrimary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-        if (hasActiveScreenGuis) {
           Surface(
-            onClick = { showUiOverlay = !showUiOverlay },
-            color = if (showUiOverlay) StudioBluePrimary.copy(alpha = 0.88f) else StudioSurface.copy(alpha = 0.80f),
+            color = StudioSurface.copy(alpha = 0.80f),
             shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.testTag("viewport_ui_layer_toggle"),
           ) {
-            Row(
+            Text(
+              text = "$fps FPS • ${allParts.size} parts",
+              style = MaterialTheme.typography.labelSmall,
+              color = StudioTextPrimary,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            )
+          }
+          Surface(
+            color = StudioSurface.copy(alpha = 0.80f),
+            shape = RoundedCornerShape(8.dp),
+          ) {
+            val modeLabel = if (settings.selectModelsWhole) "Model" else "Part"
+            val colLabel = if (settings.collisionsEnabled) "Collisions ON" else "Collisions OFF"
+            Text(
+              text = "${activeTool.name} • $modeLabel • $colLabel",
+              style = MaterialTheme.typography.labelSmall,
+              color = StudioTextPrimary,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+          if (hasActiveScreenGuis) {
+            Surface(
+              onClick = { showUiOverlay = !showUiOverlay },
+              color = if (showUiOverlay) StudioBluePrimary.copy(alpha = 0.88f) else StudioSurface.copy(alpha = 0.80f),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.testTag("viewport_ui_layer_toggle"),
             ) {
-              Icon(
-                imageVector = Icons.Default.Layers,
-                contentDescription = "Toggle ScreenGui Overlay",
-                tint = Color.White,
-                modifier = Modifier.size(13.dp),
-              )
-              Text(
-                text = if (showUiOverlay) "UI ON" else "UI OFF",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-              )
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Layers,
+                  contentDescription = "Toggle ScreenGui Overlay",
+                  tint = Color.White,
+                  modifier = Modifier.size(13.dp),
+                )
+                Text(
+                  text = if (showUiOverlay) "UI ON" else "UI OFF",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color.White,
+                )
+              }
             }
           }
         }
-        if (isPlaytesting) {
+
+        if (activeDeltaText != null) {
           Surface(
-            color = StudioPlayGreen.copy(alpha = 0.92f),
+            color = StudioBluePrimary.copy(alpha = 0.90f),
             shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.testTag("viewport_playtest_badge"),
           ) {
             Text(
-              text = "PLAYTEST",
+              text = activeDeltaText!!,
+              style = MaterialTheme.typography.labelMedium,
+              color = Color.White,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+          }
+        } else if (selectedNodes.isNotEmpty() && editableParts.isEmpty() && activeTool != EditorTool.Select) {
+          Surface(
+            color = Color(0xCC991B1B),
+            shape = RoundedCornerShape(8.dp),
+          ) {
+            Text(
+              text = "Selection is Locked",
               style = MaterialTheme.typography.labelSmall,
               color = Color.White,
-              fontWeight = FontWeight.Bold,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
           }
         }
       }
 
-      if (activeDeltaText != null) {
-        Surface(
-          color = StudioBluePrimary.copy(alpha = 0.90f),
-          shape = RoundedCornerShape(8.dp),
-        ) {
-          Text(
-            text = activeDeltaText!!,
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-          )
-        }
-      } else if (selectedNodes.isNotEmpty() && editableParts.isEmpty() && activeTool != EditorTool.Select) {
-        Surface(
-          color = Color(0xCC991B1B),
-          shape = RoundedCornerShape(8.dp),
-        ) {
-          Text(
-            text = "Selection is Locked",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-      }
-    }
+      // 4. Bottom-Left Virtual Camera Flight Thumbstick
+      ThumbstickControl(
+        onDelta = { dx, dy ->
+          thumbDx = dx
+          thumbDy = dy
+        },
+        modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
+      )
 
-    // 4. Bottom-Left Virtual Camera Flight Thumbstick
-    ThumbstickControl(
-      onDelta = { dx, dy ->
-        thumbDx = dx
-        thumbDy = dy
-      },
-      modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
-    )
-
-    // 5. Bottom-Right Studio Viewport Controls (Model/Part Toggle, Up/Down, Fly Speed, Reset Cam)
-    Column(
-      modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-      horizontalAlignment = Alignment.End,
-    ) {
-      Surface(
-        onClick = onToggleModelSelectionMode,
-        color = if (settings.selectModelsWhole) StudioBluePrimary.copy(alpha = 0.88f) else StudioSurface.copy(alpha = 0.84f),
-        shape = RoundedCornerShape(12.dp),
-        modifier =
-          Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .border(1.dp, Color(0x45FFFFFF), RoundedCornerShape(12.dp))
-            .testTag("viewport_model_mode_toggle"),
+      // 5. Bottom-Right Studio Viewport Controls (Model/Part Toggle, Up/Down, Fly Speed, Reset Cam)
+      Column(
+        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.End,
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Surface(
+          onClick = onToggleModelSelectionMode,
+          color = if (settings.selectModelsWhole) StudioBluePrimary.copy(alpha = 0.88f) else StudioSurface.copy(alpha = 0.84f),
+          shape = RoundedCornerShape(12.dp),
+          modifier =
+            Modifier
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .border(1.dp, Color(0x45FFFFFF), RoundedCornerShape(12.dp))
+              .testTag("viewport_model_mode_toggle"),
         ) {
-          Icon(
-            imageVector = if (settings.selectModelsWhole) Icons.Default.AccountTree else Icons.Default.ViewInAr,
-            contentDescription = if (settings.selectModelsWhole) "Model Selection Mode" else "Part Selection Mode",
-            tint = Color.White,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = if (settings.selectModelsWhole) "Model" else "Part",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-          )
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = if (settings.selectModelsWhole) Icons.Default.AccountTree else Icons.Default.ViewInAr,
+              contentDescription = if (settings.selectModelsWhole) "Model Selection Mode" else "Part Selection Mode",
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = if (settings.selectModelsWhole) "Model" else "Part",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White,
+            )
+          }
         }
-      }
 
-      ViewportQuickButton(
-        icon = Icons.Default.ArrowUpward,
-        contentDescription = "Camera Up",
-        testTag = "viewport_cam_up",
-        onClick = { onMoveCameraLocal(0f, 0f, 2.5f) },
-      )
-      ViewportQuickButton(
-        icon = Icons.Default.ArrowDownward,
-        contentDescription = "Camera Down",
-        testTag = "viewport_cam_down",
-        onClick = { onMoveCameraLocal(0f, 0f, -2.5f) },
-      )
+        ViewportQuickButton(
+          icon = Icons.Default.ArrowUpward,
+          contentDescription = "Camera Up",
+          testTag = "viewport_cam_up",
+          onClick = { onMoveCameraLocal(0f, 0f, 2.5f) },
+        )
+        ViewportQuickButton(
+          icon = Icons.Default.ArrowDownward,
+          contentDescription = "Camera Down",
+          testTag = "viewport_cam_down",
+          onClick = { onMoveCameraLocal(0f, 0f, -2.5f) },
+        )
 
-      Surface(
-        onClick = onOpenFlySpeedModal,
-        color = StudioSurface.copy(alpha = 0.84f),
-        shape = RoundedCornerShape(12.dp),
-        modifier =
-          Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .border(1.dp, Color(0x45FFFFFF), RoundedCornerShape(12.dp))
-            .testTag("viewport_fly_speed_btn"),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Surface(
+          onClick = onOpenFlySpeedModal,
+          color = StudioSurface.copy(alpha = 0.84f),
+          shape = RoundedCornerShape(12.dp),
+          modifier =
+            Modifier
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .border(1.dp, Color(0x45FFFFFF), RoundedCornerShape(12.dp))
+              .testTag("viewport_fly_speed_btn"),
         ) {
-          Icon(
-            imageVector = Icons.Default.Speed,
-            contentDescription = "Fly Speed",
-            tint = StudioTextPrimary,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = "x${formatFlyMult(settings.flySpeedMultiplier)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = StudioTextPrimary,
-          )
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Speed,
+              contentDescription = "Fly Speed",
+              tint = StudioTextPrimary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "x${formatFlyMult(settings.flySpeedMultiplier)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = StudioTextPrimary,
+            )
+          }
         }
-      }
 
-      ViewportQuickButton(
-        icon = Icons.Default.CenterFocusStrong,
-        contentDescription = "Reset Camera",
-        testTag = "viewport_reset_cam",
-        onClick = onResetCamera,
-      )
+        ViewportQuickButton(
+          icon = Icons.Default.CenterFocusStrong,
+          contentDescription = "Reset Camera",
+          testTag = "viewport_reset_cam",
+          onClick = onResetCamera,
+        )
+      }
     }
   }
 }

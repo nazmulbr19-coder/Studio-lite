@@ -89,6 +89,37 @@ data class UDim2Parsed(
   val yOffset: Float,
 )
 
+data class GuiLayoutRect(
+  val leftDp: Float,
+  val topDp: Float,
+  val widthDp: Float,
+  val heightDp: Float,
+)
+
+fun computeUdim2LayoutRect(
+  sizeRaw: String?,
+  posRaw: String?,
+  anchorRaw: String?,
+  parentWidthDp: Float,
+  parentHeightDp: Float,
+  forcedWidthDp: Float? = null,
+  forcedHeightDp: Float? = null,
+): GuiLayoutRect {
+  val sizeUdim = parseUdim2(sizeRaw, UDim2Parsed(0f, 160f, 0f, 80f))
+  val posUdim = parseUdim2(posRaw, UDim2Parsed(0f, 0f, 0f, 0f))
+  val (anchorX, anchorY) = parseVec2(anchorRaw, 0f, 0f)
+  val widthDpVal = forcedWidthDp ?: max(18f, sizeUdim.xScale * parentWidthDp + sizeUdim.xOffset)
+  val heightDpVal = forcedHeightDp ?: max(18f, sizeUdim.yScale * parentHeightDp + sizeUdim.yOffset)
+  val leftDpVal = posUdim.xScale * parentWidthDp + posUdim.xOffset - anchorX * widthDpVal
+  val topDpVal = posUdim.yScale * parentHeightDp + posUdim.yOffset - anchorY * heightDpVal
+  return GuiLayoutRect(
+    leftDp = leftDpVal,
+    topDp = topDpVal,
+    widthDp = widthDpVal,
+    heightDp = heightDpVal,
+  )
+}
+
 @Composable
 fun RobloxUiOverlay(
   services: List<RobloxInstance>,
@@ -101,10 +132,22 @@ fun RobloxUiOverlay(
   onPlaytestButtonClick: (RobloxInstance) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val starterGui = remember(services) { DataModelTreeOps.findService(services, "StarterGui") }
+  val guiContainer =
+    remember(services, isPlaytesting) {
+      val starterGui = DataModelTreeOps.findService(services, "StarterGui")
+      if (isPlaytesting) {
+        val players = DataModelTreeOps.findService(services, "Players")
+        val player = players?.children?.firstOrNull { it.className == "Player" }
+        val playerGui = player?.children?.firstOrNull { it.className == "PlayerGui" }
+        val playerScreens = playerGui?.children?.filter { it.className == "ScreenGui" }.orEmpty()
+        if (playerScreens.isNotEmpty()) playerGui else starterGui
+      } else {
+        starterGui
+      }
+    }
   val activeScreens =
-    remember(starterGui) {
-      starterGui?.children
+    remember(guiContainer) {
+      guiContainer?.children
         ?.filter {
           it.className == "ScreenGui" &&
             (it.attributes["Enabled"]?.toBooleanStrictOrNull() ?: true)
@@ -354,14 +397,20 @@ private fun RenderGuiNode(
   if (!visible) return
 
   val density = LocalDensity.current
-  val sizeUdim = parseUdim2(node.attributes["Size"], UDim2Parsed(0f, 160f, 0f, 80f))
-  val posUdim = parseUdim2(node.attributes["Position"], UDim2Parsed(0f, 0f, 0f, 0f))
-  val (anchorX, anchorY) = parseVec2(node.attributes["AnchorPoint"], 0f, 0f)
-
-  val widthDpVal = forcedWidthDp?.value ?: max(18f, sizeUdim.xScale * parentWidthDp.value + sizeUdim.xOffset)
-  val heightDpVal = forcedHeightDp?.value ?: max(18f, sizeUdim.yScale * parentHeightDp.value + sizeUdim.yOffset)
-  val leftDpVal = posUdim.xScale * parentWidthDp.value + posUdim.xOffset - anchorX * widthDpVal
-  val topDpVal = posUdim.yScale * parentHeightDp.value + posUdim.yOffset - anchorY * heightDpVal
+  val rect =
+    computeUdim2LayoutRect(
+      sizeRaw = node.attributes["Size"],
+      posRaw = node.attributes["Position"],
+      anchorRaw = node.attributes["AnchorPoint"],
+      parentWidthDp = parentWidthDp.value,
+      parentHeightDp = parentHeightDp.value,
+      forcedWidthDp = forcedWidthDp?.value,
+      forcedHeightDp = forcedHeightDp?.value,
+    )
+  val widthDpVal = rect.widthDp
+  val heightDpVal = rect.heightDp
+  val leftDpVal = rect.leftDp
+  val topDpVal = rect.topDp
 
   val isSelected = node.id in selectedIds
   val bgColor = parseRgbColor(node.attributes["BackgroundColor3"], Color.White)

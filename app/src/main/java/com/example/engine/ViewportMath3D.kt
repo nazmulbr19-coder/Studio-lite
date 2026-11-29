@@ -44,36 +44,40 @@ object ViewportMath3D {
   fun computeCameraEye(cam: CameraState): Vector3 {
     val yaw = Math.toRadians(cam.yawDeg.toDouble())
     val pitch = Math.toRadians(cam.pitchDeg.toDouble())
-    val x = cam.target.x + (cam.distance * cos(pitch) * sin(yaw)).toFloat()
-    val y = cam.target.y + (cam.distance * sin(pitch)).toFloat()
-    val z = cam.target.z + (cam.distance * cos(pitch) * cos(yaw)).toFloat()
+    val lookTarget = cam.target + cam.shoulderOffset
+    val x = lookTarget.x + (cam.distance * cos(pitch) * sin(yaw)).toFloat()
+    val y = lookTarget.y + (cam.distance * sin(pitch)).toFloat()
+    val z = lookTarget.z + (cam.distance * cos(pitch) * cos(yaw)).toFloat()
     return Vector3(x, y, z)
   }
 
-  fun computeViewMatrix(cam: CameraState): FloatArray {
+  fun computeViewMatrix(cam: CameraState): FloatArray =
+    FloatArray(16).also { computeViewMatrixInto(cam, it) }
+
+  fun computeViewMatrixInto(cam: CameraState, out: FloatArray) {
+    val lookTarget = cam.target + cam.shoulderOffset
     val eye = computeCameraEye(cam)
-    val view = FloatArray(16)
     Matrix.setLookAtM(
-      view,
+      out,
       0,
       eye.x,
       eye.y,
       eye.z,
-      cam.target.x,
-      cam.target.y,
-      cam.target.z,
+      lookTarget.x,
+      lookTarget.y,
+      lookTarget.z,
       0f,
       1f,
       0f,
     )
-    return view
   }
 
-  fun computeProjectionMatrix(width: Float, height: Float, fovDeg: Float = 70f): FloatArray {
-    val proj = FloatArray(16)
+  fun computeProjectionMatrix(width: Float, height: Float, fovDeg: Float = 70f): FloatArray =
+    FloatArray(16).also { computeProjectionMatrixInto(width, height, fovDeg, it) }
+
+  fun computeProjectionMatrixInto(width: Float, height: Float, fovDeg: Float = 70f, out: FloatArray) {
     val aspect = (width / max(1f, height)).coerceAtLeast(0.1f)
-    Matrix.perspectiveM(proj, 0, fovDeg, aspect, 0.25f, 4500f)
-    return proj
+    Matrix.perspectiveM(out, 0, fovDeg, aspect, 0.25f, 4500f)
   }
 
   fun computeViewProjMatrix(cam: CameraState, width: Float, height: Float): FloatArray {
@@ -132,15 +136,20 @@ object ViewportMath3D {
     position: Vector3,
     orientationDeg: Vector3,
     scale: Vector3,
-  ): FloatArray {
-    val m = FloatArray(16)
-    Matrix.setIdentityM(m, 0)
-    Matrix.translateM(m, 0, position.x, position.y, position.z)
-    if (orientationDeg.y != 0f) Matrix.rotateM(m, 0, orientationDeg.y, 0f, 1f, 0f)
-    if (orientationDeg.x != 0f) Matrix.rotateM(m, 0, orientationDeg.x, 1f, 0f, 0f)
-    if (orientationDeg.z != 0f) Matrix.rotateM(m, 0, orientationDeg.z, 0f, 0f, 1f)
-    Matrix.scaleM(m, 0, scale.x, scale.y, scale.z)
-    return m
+  ): FloatArray = FloatArray(16).also { partModelMatrixInto(it, position, orientationDeg, scale) }
+
+  fun partModelMatrixInto(
+    out: FloatArray,
+    position: Vector3,
+    orientationDeg: Vector3,
+    scale: Vector3,
+  ) {
+    Matrix.setIdentityM(out, 0)
+    Matrix.translateM(out, 0, position.x, position.y, position.z)
+    if (orientationDeg.y != 0f) Matrix.rotateM(out, 0, orientationDeg.y, 0f, 1f, 0f)
+    if (orientationDeg.x != 0f) Matrix.rotateM(out, 0, orientationDeg.x, 1f, 0f, 0f)
+    if (orientationDeg.z != 0f) Matrix.rotateM(out, 0, orientationDeg.z, 0f, 0f, 1f)
+    Matrix.scaleM(out, 0, scale.x, scale.y, scale.z)
   }
 
   fun orientationToBasis(orientationDeg: Vector3): Basis3D {

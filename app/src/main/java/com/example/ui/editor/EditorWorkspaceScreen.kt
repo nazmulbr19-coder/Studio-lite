@@ -79,10 +79,12 @@ fun EditorWorkspaceScreen(
   onInstallPluginFilePicker: () -> Unit,
 ) {
   BackHandler {
-    if (state.isViewportFullscreen) {
-      viewModel.toggleViewportFullscreen()
+    if (state.isPlaytesting && state.isEscapeMenuOpen) {
+      viewModel.setEscapeMenuOpen(false)
     } else if (state.isPlaytesting) {
-      viewModel.stopPlaytest()
+      viewModel.setEscapeMenuOpen(true)
+    } else if (state.isViewportFullscreen) {
+      viewModel.toggleViewportFullscreen()
     } else {
       viewModel.requestNavigateHome()
     }
@@ -412,6 +414,7 @@ private fun DockWorkspaceArea(
             camera = state.camera,
             settings = state.settings,
             isPlaytesting = state.isPlaytesting,
+            playtestCharacterModelId = state.playtestCharacterModelId,
             onOrbitCamera = viewModel::orbitCamera,
             onZoomCamera = viewModel::zoomCamera,
             onMoveCameraLocal = viewModel::moveCameraLocal,
@@ -425,6 +428,34 @@ private fun DockWorkspaceArea(
             onSelectGui = { id -> viewModel.selectInstance(id) },
             onUpdateGuiInstance = viewModel::applyDirectGuiUpdate,
             onPlaytestButtonClick = viewModel::logPlaytestUiClick,
+            playtestOverlay = {
+              PlaytestOverlayUi(
+                services = state.document.rootServices,
+                activeAccount = state.activeAccount,
+                settings = state.settings,
+                camera = state.camera,
+                playtestCharacterModelId = state.playtestCharacterModelId,
+                isShiftLockActive = state.isShiftLockActive,
+                isEscapeMenuOpen = state.isEscapeMenuOpen,
+                activeEscapeMenuTab = state.activeEscapeMenuTab,
+                isPlayerListVisible = state.isPlayerListVisible,
+                isChatOpen = state.isChatOpen,
+                chatMessages = state.chatMessages,
+                activeBubbleChat = state.activeBubbleChat,
+                playtestStats = state.playtestStats,
+                onMoveInput = viewModel::setPlaytestMovementInput,
+                onJump = viewModel::triggerPlaytestJump,
+                onToggleShiftLock = viewModel::toggleShiftLock,
+                onSetEscapeMenuOpen = viewModel::setEscapeMenuOpen,
+                onSelectEscapeMenuTab = viewModel::selectEscapeMenuTab,
+                onTogglePlayerList = viewModel::togglePlaytestPlayerList,
+                onToggleChat = viewModel::togglePlaytestChat,
+                onSendChatMessage = viewModel::sendPlaytestChatMessage,
+                onResetCharacter = viewModel::resetPlaytestCharacter,
+                onLeavePlaytest = viewModel::stopPlaytest,
+                onUpdateSettings = viewModel::updateSettings,
+              )
+            },
           )
         }
 

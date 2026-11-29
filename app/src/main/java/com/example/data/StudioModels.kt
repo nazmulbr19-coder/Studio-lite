@@ -61,6 +61,14 @@ data class StudioSettingsState(
   val playtestAvatarRig: GameAvatarType = GameAvatarType.R15,
   val oauthClientId: String = "",
   val openCloudApiKey: String = "",
+  // In-game Playtest Escape Menu Settings
+  val shiftLockEnabled: Boolean = true,
+  val playtestCameraMode: String = "Classic",
+  val playtestMovementMode: String = "DynamicThumbstick",
+  val cameraSensitivity: Float = 1.0f,
+  val playtestVolume: Float = 0.7f,
+  val graphicsQuality: Int = 6,
+  val showPerformanceStats: Boolean = false,
 )
 
 data class OutputLogEntry(
@@ -144,4 +152,38 @@ data class PlaceVersionEntry(
   val timestampLabel: String,
   val note: String,
   val snapshot: List<com.example.engine.RobloxInstance>,
+)
+
+enum class PlaytestMenuTab(val label: String) {
+  People("People"),
+  Settings("Settings"),
+  Help("Help"),
+}
+
+data class InGameChatMessage(
+  val id: Long,
+  val senderDisplayName: String,
+  val senderUsername: String,
+  val text: String,
+  val isSystem: Boolean = false,
+  val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class BubbleChatEntry(
+  val id: Long,
+  val text: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+  val durationMs: Long = 8000L,
+)
+
+data class PlaytestRuntimeStats(
+  val fps: Int = 60,
+  val frameTimeMs: Float = 16.6f,
+  val partCount: Int = 0,
+  val playerPosition: com.example.engine.Vector3 = com.example.engine.Vector3.Zero,
+  val speed: Float = 0f,
+  val health: Float = 100f,
+  val maxHealth: Float = 100f,
+  val rigType: GameAvatarType = GameAvatarType.R15,
+  val isGrounded: Boolean = true,
 )

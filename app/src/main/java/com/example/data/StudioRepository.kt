@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -52,6 +53,13 @@ class StudioRepository(private val context: Context) {
     val PLAYTEST_AVATAR_RIG = stringPreferencesKey("playtest_avatar_rig")
     val OAUTH_CLIENT_ID = stringPreferencesKey("oauth_client_id")
     val OPEN_CLOUD_API_KEY = stringPreferencesKey("open_cloud_api_key")
+    val PT_SHIFT_LOCK_ENABLED = booleanPreferencesKey("pt_shift_lock_enabled")
+    val PT_CAMERA_MODE = stringPreferencesKey("pt_camera_mode")
+    val PT_MOVEMENT_MODE = stringPreferencesKey("pt_movement_mode")
+    val PT_CAMERA_SENS = floatPreferencesKey("pt_camera_sens")
+    val PT_VOLUME = floatPreferencesKey("pt_volume")
+    val PT_GRAPHICS_QUALITY = intPreferencesKey("pt_graphics_quality")
+    val PT_PERF_STATS = booleanPreferencesKey("pt_perf_stats")
   }
 
   private val placesDir: File
@@ -72,49 +80,39 @@ class StudioRepository(private val context: Context) {
       prefs[Keys.ACTIVE_USER_ID]?.takeIf { it > 0L }
     }
 
+  private fun decodeSettings(prefs: Preferences): StudioSettingsState =
+    StudioSettingsState(
+      showShadows = prefs[Keys.SHOW_SHADOWS] ?: true,
+      gridSnapMoveEnabled = prefs[Keys.SNAP_MOVE_ENABLED] ?: true,
+      gridSnapMoveStuds = prefs[Keys.SNAP_MOVE_STUDS] ?: 1.0f,
+      gridSnapRotateEnabled = prefs[Keys.SNAP_ROTATE_ENABLED] ?: true,
+      gridSnapRotateDegrees = prefs[Keys.SNAP_ROTATE_DEG] ?: 15.0f,
+      collisionsEnabled = prefs[Keys.COLLISIONS_ENABLED] ?: true,
+      selectModelsWhole = prefs[Keys.SELECT_MODELS_WHOLE] ?: true,
+      flySpeedMultiplier = prefs[Keys.FLY_SPEED] ?: 1.0f,
+      autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
+      playtestAvatarMode = prefs[Keys.PLAYTEST_AVATAR_MODE] ?: "My avatar",
+      playtestAvatarRig =
+        runCatching {
+          GameAvatarType.valueOf(prefs[Keys.PLAYTEST_AVATAR_RIG] ?: "R15")
+        }.getOrDefault(GameAvatarType.R15),
+      oauthClientId = prefs[Keys.OAUTH_CLIENT_ID] ?: "",
+      openCloudApiKey = prefs[Keys.OPEN_CLOUD_API_KEY] ?: "",
+      shiftLockEnabled = prefs[Keys.PT_SHIFT_LOCK_ENABLED] ?: true,
+      playtestCameraMode = prefs[Keys.PT_CAMERA_MODE] ?: "Classic",
+      playtestMovementMode = prefs[Keys.PT_MOVEMENT_MODE] ?: "DynamicThumbstick",
+      cameraSensitivity = prefs[Keys.PT_CAMERA_SENS] ?: 1.0f,
+      playtestVolume = prefs[Keys.PT_VOLUME] ?: 0.7f,
+      graphicsQuality = prefs[Keys.PT_GRAPHICS_QUALITY] ?: 6,
+      showPerformanceStats = prefs[Keys.PT_PERF_STATS] ?: false,
+    )
+
   val settingsFlow: Flow<StudioSettingsState> =
-    context.studioDataStore.data.map { prefs ->
-      StudioSettingsState(
-        showShadows = prefs[Keys.SHOW_SHADOWS] ?: true,
-        gridSnapMoveEnabled = prefs[Keys.SNAP_MOVE_ENABLED] ?: true,
-        gridSnapMoveStuds = prefs[Keys.SNAP_MOVE_STUDS] ?: 1.0f,
-        gridSnapRotateEnabled = prefs[Keys.SNAP_ROTATE_ENABLED] ?: true,
-        gridSnapRotateDegrees = prefs[Keys.SNAP_ROTATE_DEG] ?: 15.0f,
-        collisionsEnabled = prefs[Keys.COLLISIONS_ENABLED] ?: true,
-        selectModelsWhole = prefs[Keys.SELECT_MODELS_WHOLE] ?: true,
-        flySpeedMultiplier = prefs[Keys.FLY_SPEED] ?: 1.0f,
-        autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
-        playtestAvatarMode = prefs[Keys.PLAYTEST_AVATAR_MODE] ?: "My avatar",
-        playtestAvatarRig =
-          runCatching {
-            GameAvatarType.valueOf(prefs[Keys.PLAYTEST_AVATAR_RIG] ?: "R15")
-          }.getOrDefault(GameAvatarType.R15),
-        oauthClientId = prefs[Keys.OAUTH_CLIENT_ID] ?: "",
-        openCloudApiKey = prefs[Keys.OPEN_CLOUD_API_KEY] ?: "",
-      )
-    }
+    context.studioDataStore.data.map { prefs -> decodeSettings(prefs) }
 
   suspend fun updateSettings(transform: (StudioSettingsState) -> StudioSettingsState) {
     context.studioDataStore.edit { prefs ->
-      val current =
-        StudioSettingsState(
-          showShadows = prefs[Keys.SHOW_SHADOWS] ?: true,
-          gridSnapMoveEnabled = prefs[Keys.SNAP_MOVE_ENABLED] ?: true,
-          gridSnapMoveStuds = prefs[Keys.SNAP_MOVE_STUDS] ?: 1.0f,
-          gridSnapRotateEnabled = prefs[Keys.SNAP_ROTATE_ENABLED] ?: true,
-          gridSnapRotateDegrees = prefs[Keys.SNAP_ROTATE_DEG] ?: 15.0f,
-          collisionsEnabled = prefs[Keys.COLLISIONS_ENABLED] ?: true,
-          selectModelsWhole = prefs[Keys.SELECT_MODELS_WHOLE] ?: true,
-          flySpeedMultiplier = prefs[Keys.FLY_SPEED] ?: 1.0f,
-          autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
-          playtestAvatarMode = prefs[Keys.PLAYTEST_AVATAR_MODE] ?: "My avatar",
-          playtestAvatarRig =
-            runCatching {
-              GameAvatarType.valueOf(prefs[Keys.PLAYTEST_AVATAR_RIG] ?: "R15")
-            }.getOrDefault(GameAvatarType.R15),
-          oauthClientId = prefs[Keys.OAUTH_CLIENT_ID] ?: "",
-          openCloudApiKey = prefs[Keys.OPEN_CLOUD_API_KEY] ?: "",
-        )
+      val current = decodeSettings(prefs)
       val next = transform(current)
       prefs[Keys.SHOW_SHADOWS] = next.showShadows
       prefs[Keys.SNAP_MOVE_ENABLED] = next.gridSnapMoveEnabled
@@ -129,6 +127,13 @@ class StudioRepository(private val context: Context) {
       prefs[Keys.PLAYTEST_AVATAR_RIG] = next.playtestAvatarRig.name
       prefs[Keys.OAUTH_CLIENT_ID] = next.oauthClientId
       prefs[Keys.OPEN_CLOUD_API_KEY] = next.openCloudApiKey
+      prefs[Keys.PT_SHIFT_LOCK_ENABLED] = next.shiftLockEnabled
+      prefs[Keys.PT_CAMERA_MODE] = next.playtestCameraMode
+      prefs[Keys.PT_MOVEMENT_MODE] = next.playtestMovementMode
+      prefs[Keys.PT_CAMERA_SENS] = next.cameraSensitivity
+      prefs[Keys.PT_VOLUME] = next.playtestVolume
+      prefs[Keys.PT_GRAPHICS_QUALITY] = next.graphicsQuality
+      prefs[Keys.PT_PERF_STATS] = next.showPerformanceStats
     }
   }
 
